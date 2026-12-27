@@ -1,6 +1,9 @@
 {
   "domain": "light_and_switch_queue",
   "name": "Light and Switch Queue",
+  "after_dependencies": [
+    "zwave_js"
+  ],
   "codeowners": [
     "@blueflame66"
   ],
@@ -16,5 +19,5 @@
   "issue_tracker": "https://github.com/blueflame66/HA-Light-and-Switch-Queue/issues",
   "requirements": [],
   "single_config_entry": true,
-  "version": "0.2.2"
+  "version": "0.2.3"
 }

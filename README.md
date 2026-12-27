@@ -92,7 +92,7 @@ with:
   already executing is allowed to finish.
 - **Refresh queue** button — forces the sensor to re-publish the
   current queue.
-- **Z-Wave refresh poll delay** number — delay between timestamp
+- **Z-Wave refresh poll delay** number — delay between answer
   checks in the Z-Wave refresh step, in milliseconds (default 200,
   range 10–5000). Editable on the device page; persists across
   restarts.
@@ -116,10 +116,12 @@ data), `light_and_switch_queue.refresh_queue`,
   delay between entries (not after the last one).
 - **Z-Wave entities** (platform `zwave_js`) get a refresh entry
   inserted immediately before their action entry. The refresh step
-  captures the entity's `last_updated` timestamp, calls
-  `zwave_js.refresh_value`, then checks the timestamp up to 25 times
-  for a change, with the device's **Z-Wave refresh poll delay**
-  (default 200 ms) between checks. If it never changes, the refresh step
+  listens for the node's *value updated* event, calls
+  `zwave_js.refresh_value`, then checks up to 25 times, with the
+  device's **Z-Wave refresh poll delay** (default 200 ms) between
+  checks, for the device to answer: the node's *value updated* event
+  (fires even when the value is unchanged — entity timestamps do
+  not move in that case), or an entity timestamp change. If the device never answers, the refresh step
   fails (shown in History) and that entity is blocked: its action
   entry and every later entry for the same entity are skipped (also
   shown in History) until the queue is completely drained, at which

@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.2.3 — 2026-12-27
+
+- Fix: every Z-Wave refresh step failed when the refreshed value was
+  unchanged, because Home Assistant does not rewrite an identical
+  state, so `last_updated` (and `last_reported`) never move. The
+  refresh step now listens for the node's **value updated** event —
+  which fires even for an unchanged value — as the primary "device
+  answered" signal, with the timestamp change kept as a fallback.
+  Still up to 25 checks at the editable poll delay; no answer still
+  fails the step and blocks the entity until the queue completes.
+
 ## v0.2.2 — 2026-12-27
 
 - History gains **Queue wait (ms)** — how long each entry sat in the

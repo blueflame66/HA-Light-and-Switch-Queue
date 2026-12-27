@@ -252,17 +252,41 @@ class LightSwitchQueueManager:
         )
         return None
 
+    def _zwave_node(self, entity_id: str) -> Any | None:
+        """The zwave_js node for an entity, or None if unavailable.
+
+        Uses zwave_js internals; any failure (integration not loaded,
+        API moved) falls back to the timestamp check alone.
+        """
+        try:
+            from homeassistant.components.zwave_js.helpers import (
+                async_get_node_from_entity_id,
+            )
+
+            return async_get_node_from_entity_id(self.hass, entity_id)
+        except Exception as err:  # noqa: BLE001 - deliberate fallback
+            _LOGGER.debug(
+                "No Z-Wave node for %s (%s); timestamp check only",
+                entity_id,
+                err,
+            )
+            return None
+
     async def _async_refresh_zwave(
         self, entry: QueueEntry
     ) -> dict[str, Any]:
-        """Refresh a Z-Wave entity and wait for its timestamp to move.
+        """Refresh a Z-Wave entity and wait for the device to answer.
 
-        Captures the entity's ``last_updated`` immediately before
-        calling ``zwave_js.refresh_value``, then checks up to
-        REFRESH_ATTEMPTS times, ``refresh_poll_ms`` apart (the device
-        number, default 200 ms), for the timestamp to change.  No
-        change means this step fails, which blocks downstream entries
-        for the entity until the queue completes (QueueCore.drain).
+        Listening for the node's ``value updated`` event is the
+        primary signal: it fires even when the refreshed value is
+        unchanged, whereas the entity's ``last_updated`` /
+        ``last_reported`` timestamps do not move in that case (HA
+        does not rewrite an identical state).  The timestamp change
+        is kept as a fallback signal.  Checks up to REFRESH_ATTEMPTS
+        times, ``refresh_poll_ms`` apart (the device number, default
+        200 ms).  No answer means this step fails, which blocks
+        downstream entries for the entity until the queue completes
+        (QueueCore.drain).
         """
         state = self.hass.states.get(entry.entity_id)
         if state is None:
@@ -270,32 +294,64 @@ class LightSwitchQueueManager:
                 f"{entry.entity_id} does not exist (any more); "
                 "Z-Wave refresh cannot run"
             )
-        timestamp_before = state.last_updated
+        timestamps_before = (state.last_updated, state.last_reported)
+        answered = asyncio.Event()
+        unsubscribe = None
+        node = self._zwave_node(entry.entity_id)
+        if node is not None:
+            try:
+                unsubscribe = node.on(
+                    "value updated", lambda _event: answered.set()
+                )
+            except Exception as err:  # noqa: BLE001 - deliberate fallback
+                _LOGGER.debug(
+                    "Cannot listen for Z-Wave value updates on %s (%s)",
+                    entry.entity_id,
+                    err,
+                )
+                unsubscribe = None
         _LOGGER.debug(
-            "Refreshing Z-Wave values for %s (timestamp before: %s)",
+            "Refreshing Z-Wave values for %s (timestamps before: %s, "
+            "event listener: %s)",
             entry.entity_id,
-            timestamp_before,
+            timestamps_before,
+            "on" if unsubscribe is not None else "off",
         )
-        await self.hass.services.async_call(
-            ZWAVE_PLATFORM,
-            "refresh_value",
-            {"entity_id": entry.entity_id},
-            blocking=True,
-        )
-        for attempt in range(1, REFRESH_ATTEMPTS + 1):
-            current = self.hass.states.get(entry.entity_id)
-            if current is not None and current.last_updated != timestamp_before:
-                return {
-                    "detail": (
-                        "Z-Wave timestamp changed after "
-                        f"{attempt} check(s)"
-                    ),
-                    "refresh_attempts": attempt,
-                }
-            if attempt < REFRESH_ATTEMPTS:
-                await asyncio.sleep(self.core.refresh_poll_ms / 1000)
+        try:
+            await self.hass.services.async_call(
+                ZWAVE_PLATFORM,
+                "refresh_value",
+                {"entity_id": entry.entity_id},
+                blocking=True,
+            )
+            for attempt in range(1, REFRESH_ATTEMPTS + 1):
+                if answered.is_set():
+                    return {
+                        "detail": (
+                            "Z-Wave device answered (value updated) "
+                            f"after {attempt} check(s)"
+                        ),
+                        "refresh_attempts": attempt,
+                    }
+                current = self.hass.states.get(entry.entity_id)
+                if current is not None and (
+                    current.last_updated,
+                    current.last_reported,
+                ) != timestamps_before:
+                    return {
+                        "detail": (
+                            "Z-Wave timestamp changed after "
+                            f"{attempt} check(s)"
+                        ),
+                        "refresh_attempts": attempt,
+                    }
+                if attempt < REFRESH_ATTEMPTS:
+                    await asyncio.sleep(self.core.refresh_poll_ms / 1000)
+        finally:
+            if callable(unsubscribe):
+                unsubscribe()
         raise HomeAssistantError(
-            f"Z-Wave refresh produced no timestamp change for "
-            f"{entry.entity_id} after {REFRESH_ATTEMPTS} checks "
+            f"Z-Wave refresh got no answer from {entry.entity_id} "
+            f"after {REFRESH_ATTEMPTS} checks "
             f"({self.core.refresh_poll_ms} ms apart)"
         )
