@@ -107,7 +107,8 @@ class QueueBehaviourTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(
             executed,
-            [("light.a", True, 60), ("switch.b", True, 60), ("light.a", False, None)],
+            # switch.b brightness is dropped: switches ignore brightness
+            [("light.a", True, 60), ("switch.b", True, None), ("light.a", False, None)],
         )
         self.assertEqual(max_concurrent, 1)
         self.assertEqual(core.remaining_count, 0)
@@ -435,6 +436,68 @@ class QueueBehaviourTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(restored.pending_count, 0)
         self.assertTrue(restored.paused)
         self.assertEqual(restored.refresh_poll_ms, 300)
+
+    def test_switch_brightness_ignored(self) -> None:
+        core = QueueCore()
+        entries, _ = core.enqueue_specs(
+            [
+                {"entity_id": "switch.pump", "turn_on": True, "brightness_pct": 70},
+                {"entity_id": "light.kitchen", "turn_on": True, "brightness_pct": 70},
+            ]
+        )
+        self.assertIsNone(entries[0].brightness_pct)
+        self.assertEqual(entries[1].brightness_pct, 70)
+
+    def test_is_at_desired_state(self) -> None:
+        dimmable = {"supported_color_modes": ["brightness"], "brightness": 128}
+        entry = queue_core.QueueEntry("light.a", turn_on=True, brightness_pct=50)
+        self.assertTrue(queue_core.is_at_desired_state(entry, "on", dimmable))
+        self.assertFalse(queue_core.is_at_desired_state(entry, "off", dimmable))
+        dim = {"supported_color_modes": ["brightness"], "brightness": 64}
+        self.assertFalse(queue_core.is_at_desired_state(entry, "on", dim))
+        # No brightness requested: on/off alone decides.
+        plain = queue_core.QueueEntry("light.a", turn_on=True)
+        self.assertTrue(queue_core.is_at_desired_state(plain, "on", dim))
+        # Switch: brightness never counts.
+        switch = queue_core.QueueEntry("switch.a", turn_on=False, brightness_pct=50)
+        self.assertTrue(queue_core.is_at_desired_state(switch, "off", {}))
+        self.assertEqual(
+            queue_core.describe_desired_state(entry, dimmable),
+            "on at 50% brightness",
+        )
+
+    async def test_entry_skipped_recorded_and_queue_continues(self) -> None:
+        core = QueueCore()
+        core.enqueue(["light.a", "light.b"])
+        executed = []
+
+        async def executor(entry: queue_core.QueueEntry):
+            executed.append(entry.entity_id)
+            if entry.entity_id == "light.a":
+                raise queue_core.EntrySkipped(
+                    "Skipped: light.a is already at the desired state (on)"
+                )
+            return {"detail": "Reached desired state (on) in 12 ms"}
+
+        await core.drain(executor)
+        self.assertEqual(executed, ["light.a", "light.b"])
+        self.assertEqual(
+            [(h["entity_id"], h["outcome"]) for h in core.history],
+            [("light.a", "skipped"), ("light.b", "completed")],
+        )
+        self.assertIn("already at the desired state", core.history[0]["reason"])
+        self.assertIsNone(core.last_error)
+
+    def test_confirm_timeout_default_clamp_and_storage(self) -> None:
+        core = QueueCore()
+        self.assertEqual(core.confirm_timeout_ms, 5000)
+        self.assertEqual(core.set_confirm_timeout_ms(2500), 2500)
+        self.assertEqual(core.set_confirm_timeout_ms(1), 100)
+        self.assertEqual(core.set_confirm_timeout_ms(999999), 60000)
+        core.set_confirm_timeout_ms(3000)
+        restored = QueueCore()
+        restored.restore(core.storage_data())
+        self.assertEqual(restored.confirm_timeout_ms, 3000)
 
 
 if __name__ == "__main__":

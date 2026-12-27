@@ -43,12 +43,26 @@ HISTORY_LIMIT = 50
 DEFAULT_REFRESH_POLL_MS = 200
 MIN_REFRESH_POLL_MS = 10
 MAX_REFRESH_POLL_MS = 5000
+DEFAULT_CONFIRM_TIMEOUT_MS = 5000
+MIN_CONFIRM_TIMEOUT_MS = 100
+MAX_CONFIRM_TIMEOUT_MS = 60000
+# Brightness match tolerance in percentage points (HA stores 0-255,
+# so a requested percent rarely round-trips exactly).
+BRIGHTNESS_TOLERANCE_PCT = 1
 KIND_ACTION = "action"
 KIND_REFRESH = "refresh"
 
 
 class QueueValidationError(ValueError):
     """Raised when an enqueue request is not acceptable."""
+
+
+class EntrySkipped(Exception):
+    """Executor raises this to skip an entry without failing it.
+
+    The entry is recorded in history as skipped with this reason;
+    processing continues with the next entry.
+    """
 
 
 def _now_iso() -> str:
@@ -213,6 +227,62 @@ def service_data_for(
     return data
 
 
+
+def desired_brightness_pct(
+    entry: QueueEntry, attributes: Mapping[str, Any] | None
+) -> int | None:
+    """Brightness that counts for this entry, or None.
+
+    Only a dimmable light being turned on with a requested brightness.
+    Switches, non-dimmable lights, and turn-off ignore brightness.
+    """
+    if (
+        entry.turn_on
+        and entry.domain == "light"
+        and entry.brightness_pct is not None
+        and is_dimmable(attributes)
+    ):
+        return entry.brightness_pct
+    return None
+
+
+def current_brightness_pct(attributes: Mapping[str, Any] | None) -> int | None:
+    brightness = (attributes or {}).get("brightness")
+    if brightness is None:
+        return None
+    try:
+        return round(float(brightness) * 100 / 255)
+    except (TypeError, ValueError):
+        return None
+
+
+def is_at_desired_state(
+    entry: QueueEntry,
+    state: str | None,
+    attributes: Mapping[str, Any] | None,
+) -> bool:
+    """True if the entity is already at the entry's desired state."""
+    if state != ("on" if entry.turn_on else "off"):
+        return False
+    desired = desired_brightness_pct(entry, attributes)
+    if desired is None:
+        return True
+    current = current_brightness_pct(attributes)
+    return (
+        current is not None
+        and abs(current - desired) <= BRIGHTNESS_TOLERANCE_PCT
+    )
+
+
+def describe_desired_state(
+    entry: QueueEntry, attributes: Mapping[str, Any] | None
+) -> str:
+    desired = desired_brightness_pct(entry, attributes)
+    if desired is not None:
+        return f"on at {desired}% brightness"
+    return "on" if entry.turn_on else "off"
+
+
 Executor = Callable[[QueueEntry], Awaitable[dict[str, Any] | None]]
 Notify = Callable[[], None]
 Sleep = Callable[[float], Awaitable[None]]
@@ -230,6 +300,7 @@ class QueueCore:
         self.history: list[dict[str, Any]] = []
         self.blocked_entities: set[str] = set()
         self.refresh_poll_ms = DEFAULT_REFRESH_POLL_MS
+        self.confirm_timeout_ms = DEFAULT_CONFIRM_TIMEOUT_MS
         self._stopped = False
 
     # -- inspection -----------------------------------------------------
@@ -261,6 +332,7 @@ class QueueCore:
             "queue": [entry.as_dict() for entry in self._pending],
             "blocked_entities": sorted(self.blocked_entities),
             "refresh_poll_ms": self.refresh_poll_ms,
+            "confirm_timeout_ms": self.confirm_timeout_ms,
             "last_completed": self.last_completed,
             "last_error": self.last_error,
             "history": list(self.history),
@@ -279,6 +351,7 @@ class QueueCore:
             "paused": self.paused,
             "blocked_entities": sorted(self.blocked_entities),
             "refresh_poll_ms": self.refresh_poll_ms,
+            "confirm_timeout_ms": self.confirm_timeout_ms,
             "history": list(self.history),
         }
 
@@ -304,6 +377,11 @@ class QueueCore:
         self.set_refresh_poll_ms(
             (data or {}).get("refresh_poll_ms", DEFAULT_REFRESH_POLL_MS)
         )
+        self.set_confirm_timeout_ms(
+            (data or {}).get(
+                "confirm_timeout_ms", DEFAULT_CONFIRM_TIMEOUT_MS
+            )
+        )
         if not restore_entries:
             self.blocked_entities.clear()
             return 0
@@ -312,8 +390,10 @@ class QueueCore:
             try:
                 entry = QueueEntry.from_dict(item)
                 validate_entity_ids([entry.entity_id])
-                entry.brightness_pct = validate_brightness_pct(
-                    entry.brightness_pct
+                entry.brightness_pct = (
+                    None
+                    if entry.domain == "switch"
+                    else validate_brightness_pct(entry.brightness_pct)
                 )
             except (KeyError, TypeError, ValueError):
                 continue
@@ -377,8 +457,13 @@ class QueueCore:
                 QueueEntry(
                     entity_id=entity_id,
                     turn_on=bool(spec.get("turn_on", True)),
-                    brightness_pct=validate_brightness_pct(
-                        spec.get("brightness_pct")
+                    # Switches ignore brightness: only the toggle counts.
+                    brightness_pct=(
+                        None
+                        if entity_id.startswith("switch.")
+                        else validate_brightness_pct(
+                            spec.get("brightness_pct")
+                        )
                     ),
                 )
             )
@@ -396,6 +481,17 @@ class QueueCore:
             MIN_REFRESH_POLL_MS, min(MAX_REFRESH_POLL_MS, ms)
         )
         return self.refresh_poll_ms
+
+    def set_confirm_timeout_ms(self, value: Any) -> int:
+        """Set how long to watch for the desired state (ms, clamped)."""
+        try:
+            ms = int(round(float(value)))
+        except (TypeError, ValueError):
+            ms = DEFAULT_CONFIRM_TIMEOUT_MS
+        self.confirm_timeout_ms = max(
+            MIN_CONFIRM_TIMEOUT_MS, min(MAX_CONFIRM_TIMEOUT_MS, ms)
+        )
+        return self.confirm_timeout_ms
 
     def set_paused(self, paused: bool) -> bool:
         """Switch test mode on/off; returns the new paused state."""
@@ -474,8 +570,12 @@ class QueueCore:
             entry.started_at = _now_iso()
             if notify:
                 notify()
+            skipped = False
             try:
                 detail = await executor(entry)
+            except EntrySkipped as err:
+                skipped = True
+                self._record_history(entry, "skipped", reason=str(err))
             except Exception as err:  # noqa: BLE001 - recorded, then dropped
                 message = str(err) or err.__class__.__name__
                 if entry.kind == KIND_REFRESH:
@@ -496,7 +596,8 @@ class QueueCore:
                 if notify:
                     notify()
             if (
-                self._pending
+                not skipped
+                and self._pending
                 and not self._stopped
                 and not self.paused
                 and delay_seconds > 0

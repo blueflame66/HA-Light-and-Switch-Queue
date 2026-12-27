@@ -92,6 +92,10 @@ with:
   already executing is allowed to finish.
 - **Refresh queue** button — forces the sensor to re-publish the
   current queue.
+- **State confirmation timeout** number — how long to watch for the
+  desired state after a command is sent, in milliseconds (default
+  5000, range 100–60000). Editable on the device page; persists
+  across restarts.
 - **Z-Wave refresh poll delay** number — delay between answer
   checks in the Z-Wave refresh step, in milliseconds (default 200,
   range 10–5000). Editable on the device page; persists across
@@ -126,6 +130,16 @@ data), `light_and_switch_queue.refresh_queue`,
   entry and every later entry for the same entity are skipped (also
   shown in History) until the queue is completely drained, at which
   point the block clears. Other entities are unaffected.
+- Switches ignore brightness entirely; only the on/off toggle counts.
+- If an entity is already at the desired state (on/off, plus
+  brightness for a dimmable light being turned on, ±1 percentage
+  point), the command is not sent and the entry is skipped, with
+  History noting it was already at that state.
+- After a command is sent, the entity is watched (checked every
+  100 ms) until it reaches the desired state, for up to the **State
+  confirmation timeout**. Reaching it records the time in History;
+  timing out marks the entry failed, with the desired state, the
+  timeout, and the last seen state.
 - An entry is removed from the queue after it executes.
 - If an entry fails (for example the entity no longer exists), the
   failure is recorded in History and the sensor's `last_error`

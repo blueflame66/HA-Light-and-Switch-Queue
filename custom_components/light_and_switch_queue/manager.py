@@ -30,9 +30,12 @@ from .const import (
 )
 from .queue_core import (
     KIND_REFRESH,
+    EntrySkipped,
     QueueCore,
     QueueEntry,
     QueueValidationError,
+    describe_desired_state,
+    is_at_desired_state,
     service_data_for,
 )
 
@@ -207,6 +210,15 @@ class LightSwitchQueueManager:
         self._notify()
         return self.core.snapshot()
 
+    async def async_set_confirm_timeout_ms(
+        self, value: float
+    ) -> dict[str, Any]:
+        """Set the desired-state confirmation timeout (device number)."""
+        ms = self.core.set_confirm_timeout_ms(value)
+        _LOGGER.info("State confirmation timeout set to %d ms", ms)
+        self._notify()
+        return self.core.snapshot()
+
     async def async_refresh_queue(self) -> dict[str, Any]:
         """Re-publish the queue sensor state and return the queue."""
         self._notify()
@@ -243,6 +255,12 @@ class LightSwitchQueueManager:
             raise HomeAssistantError(
                 f"{entry.entity_id} does not exist (any more); entry dropped"
             )
+        desired = describe_desired_state(entry, state.attributes)
+        if is_at_desired_state(entry, state.state, state.attributes):
+            raise EntrySkipped(
+                f"Skipped: {entry.entity_id} is already at the desired "
+                f"state ({desired})"
+            )
         data = service_data_for(entry, state.attributes)
         _LOGGER.debug(
             "Executing queued %s.%s for %s", entry.domain, entry.action, data
@@ -250,7 +268,43 @@ class LightSwitchQueueManager:
         await self.hass.services.async_call(
             entry.domain, entry.action, data, blocking=True
         )
-        return None
+        return await self._async_confirm_desired_state(entry, desired)
+
+    async def _async_confirm_desired_state(
+        self, entry: QueueEntry, desired: str
+    ) -> dict[str, Any]:
+        """Watch until the entity reaches the desired state.
+
+        Checks every 100 ms for up to ``confirm_timeout_ms`` (the
+        device number, default 5000 ms).  Not reaching it in time
+        fails the entry.
+        """
+        timeout_ms = self.core.confirm_timeout_ms
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        while True:
+            current = self.hass.states.get(entry.entity_id)
+            elapsed_ms = round((loop.time() - started) * 1000)
+            if current is not None and is_at_desired_state(
+                entry, current.state, current.attributes
+            ):
+                return {
+                    "detail": (
+                        f"Reached desired state ({desired}) "
+                        f"in {elapsed_ms} ms"
+                    ),
+                    "confirm_ms": elapsed_ms,
+                }
+            if elapsed_ms >= timeout_ms:
+                last = current.state if current is not None else "missing"
+                raise HomeAssistantError(
+                    f"{entry.entity_id} did not reach the desired state "
+                    f"({desired}) within {timeout_ms} ms "
+                    f"(last state: {last})"
+                )
+            await asyncio.sleep(
+                min(0.1, max(0.0, (timeout_ms - elapsed_ms) / 1000))
+            )
 
     def _zwave_node(self, entity_id: str) -> Any | None:
         """The zwave_js node for an entity, or None if unavailable.

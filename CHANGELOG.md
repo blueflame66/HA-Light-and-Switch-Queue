@@ -1,5 +1,20 @@
 # Changelog
 
+## v0.3.0 — 2026-12-27
+
+- Switches ignore requested brightness entirely (dropped at
+  enqueue); only the on/off toggle counts.
+- If an entity is already at the desired state (on/off, plus
+  brightness for a dimmable light being turned on, ±1 percentage
+  point), the command is not sent: the entry is skipped and History
+  says it was already at that state.
+- After a command is sent, the entity is watched until it reaches
+  the desired state, for up to the new **State confirmation
+  timeout** device number (default **5000 ms**, range
+  100–60000 ms, persisted). Reaching it records the time taken in
+  History; not reaching it in time marks the entry **failed** with
+  the desired state, timeout, and last seen state.
+
 ## v0.2.3 — 2026-12-27
 
 - Fix: every Z-Wave refresh step failed when the refreshed value was
