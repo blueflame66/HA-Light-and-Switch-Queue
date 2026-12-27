@@ -73,7 +73,8 @@ queued and the resulting queue.
 **Light Queue** in the Home Assistant sidebar is the easy view: the
 queue in execution order (entity, action, brightness, queued time,
 and **age in seconds**), the entry executing now, a **History** table
-of recent completed / failed / skipped entries, and Refresh /
+of recent completed / failed / skipped entries (with **queue wait**
+and run time in milliseconds), and Refresh /
 Pause (test mode) / Resume / Clear queue buttons. It refreshes itself
 every second. The same view is available as a Lovelace card,
 `type: custom:light-and-switch-queue-card`. The sidebar panel can be
@@ -91,6 +92,10 @@ with:
   already executing is allowed to finish.
 - **Refresh queue** button — forces the sensor to re-publish the
   current queue.
+- **Z-Wave refresh poll delay** number — delay between timestamp
+  checks in the Z-Wave refresh step, in milliseconds (default 200,
+  range 10–5000). Editable on the device page; persists across
+  restarts.
 - **Test mode (pause processing)** switch — while on, entries
   accumulate in the queue and nothing executes, so you can inspect
   what a script queued before letting it run. An entry already
@@ -112,8 +117,9 @@ data), `light_and_switch_queue.refresh_queue`,
 - **Z-Wave entities** (platform `zwave_js`) get a refresh entry
   inserted immediately before their action entry. The refresh step
   captures the entity's `last_updated` timestamp, calls
-  `zwave_js.refresh_value`, then checks the timestamp up to 25 times,
-  50 ms apart, for a change. If it never changes, the refresh step
+  `zwave_js.refresh_value`, then checks the timestamp up to 25 times
+  for a change, with the device's **Z-Wave refresh poll delay**
+  (default 200 ms) between checks. If it never changes, the refresh step
   fails (shown in History) and that entity is blocked: its action
   entry and every later entry for the same entity are skipped (also
   shown in History) until the queue is completely drained, at which

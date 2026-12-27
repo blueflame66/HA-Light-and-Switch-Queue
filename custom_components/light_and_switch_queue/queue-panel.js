@@ -190,7 +190,7 @@ class LightAndSwitchQueuePanel extends HTMLElement {
       } else {
         const table = document.createElement("table");
         const head = document.createElement("tr");
-        for (const text of ["Finished", "Entity", "Action", "Outcome", "Detail"]) {
+        for (const text of ["Finished", "Entity", "Action", "Outcome", "Queue wait (ms)", "Run (ms)", "Detail"]) {
           const th = document.createElement("th");
           th.textContent = text;
           head.append(th);
@@ -202,6 +202,8 @@ class LightAndSwitchQueuePanel extends HTMLElement {
             this._friendly(entry.entity_id),
             this._actionLabel(entry),
             entry.outcome || "",
+            entry.queue_wait_ms != null ? String(entry.queue_wait_ms) : "—",
+            entry.run_ms != null ? String(entry.run_ms) : "—",
             entry.error || entry.reason || entry.detail || "",
           ]));
         }

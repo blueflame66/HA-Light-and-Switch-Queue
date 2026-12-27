@@ -24,7 +24,6 @@ from .const import (
     DEFAULT_DELAY_SECONDS,
     DEFAULT_PERSIST_QUEUE,
     REFRESH_ATTEMPTS,
-    REFRESH_POLL_SECONDS,
     STORAGE_KEY,
     STORAGE_VERSION,
     ZWAVE_PLATFORM,
@@ -66,18 +65,27 @@ class LightSwitchQueueManager:
         options = {**self.entry.data, **self.entry.options}
         return bool(options.get(CONF_PERSIST_QUEUE, DEFAULT_PERSIST_QUEUE))
 
+    def _save_data(self) -> dict[str, Any]:
+        data = self.core.storage_data()
+        if not self.persist_queue:
+            # Settings/history/paused still persist; pending entries don't.
+            data["entries"] = []
+        return data
+
     async def async_setup(self) -> None:
-        """Restore any persisted queue and resume processing it."""
-        if self.persist_queue:
-            restored = self.core.restore(await self._store.async_load())
-            if restored:
-                _LOGGER.info(
-                    "Restored %d queued light/switch operation(s)%s",
-                    restored,
-                    " (test mode: paused)" if self.core.paused else "",
-                )
-                if not self.core.paused:
-                    self._ensure_worker()
+        """Restore persisted state and resume processing the queue."""
+        restored = self.core.restore(
+            await self._store.async_load(),
+            restore_entries=self.persist_queue,
+        )
+        if restored:
+            _LOGGER.info(
+                "Restored %d queued light/switch operation(s)%s",
+                restored,
+                " (test mode: paused)" if self.core.paused else "",
+            )
+            if not self.core.paused:
+                self._ensure_worker()
 
     async def async_unload(self) -> None:
         self.core.stop()
@@ -88,8 +96,7 @@ class LightSwitchQueueManager:
             except asyncio.CancelledError:
                 pass
         self._worker = None
-        if self.persist_queue:
-            await self._store.async_save(self.core.storage_data())
+        await self._store.async_save(self._save_data())
 
     # -- listeners ------------------------------------------------------
 
@@ -107,8 +114,7 @@ class LightSwitchQueueManager:
     def _notify(self) -> None:
         for listener in list(self._listeners):
             listener()
-        if self.persist_queue:
-            self._store.async_delay_save(self.core.storage_data, 1.0)
+        self._store.async_delay_save(self._save_data, 1.0)
 
     # -- operations -----------------------------------------------------
 
@@ -194,6 +200,13 @@ class LightSwitchQueueManager:
             self._ensure_worker()
         return self.core.snapshot()
 
+    async def async_set_refresh_poll_ms(self, value: float) -> dict[str, Any]:
+        """Set the Z-Wave refresh timestamp poll delay (device number)."""
+        ms = self.core.set_refresh_poll_ms(value)
+        _LOGGER.info("Z-Wave refresh poll delay set to %d ms", ms)
+        self._notify()
+        return self.core.snapshot()
+
     async def async_refresh_queue(self) -> dict[str, Any]:
         """Re-publish the queue sensor state and return the queue."""
         self._notify()
@@ -246,10 +259,10 @@ class LightSwitchQueueManager:
 
         Captures the entity's ``last_updated`` immediately before
         calling ``zwave_js.refresh_value``, then checks up to
-        REFRESH_ATTEMPTS times, REFRESH_POLL_SECONDS apart, for the
-        timestamp to change.  No change means this step fails, which
-        blocks downstream entries for the entity until the queue
-        completes (handled in QueueCore.drain).
+        REFRESH_ATTEMPTS times, ``refresh_poll_ms`` apart (the device
+        number, default 200 ms), for the timestamp to change.  No
+        change means this step fails, which blocks downstream entries
+        for the entity until the queue completes (QueueCore.drain).
         """
         state = self.hass.states.get(entry.entity_id)
         if state is None:
@@ -280,9 +293,9 @@ class LightSwitchQueueManager:
                     "refresh_attempts": attempt,
                 }
             if attempt < REFRESH_ATTEMPTS:
-                await asyncio.sleep(REFRESH_POLL_SECONDS)
+                await asyncio.sleep(self.core.refresh_poll_ms / 1000)
         raise HomeAssistantError(
             f"Z-Wave refresh produced no timestamp change for "
             f"{entry.entity_id} after {REFRESH_ATTEMPTS} checks "
-            f"({int(REFRESH_POLL_SECONDS * 1000)} ms apart)"
+            f"({self.core.refresh_poll_ms} ms apart)"
         )

@@ -389,6 +389,53 @@ class QueueBehaviourTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(entry.age_seconds, (42, 43))
         self.assertEqual(entry.as_dict()["age_seconds"], entry.age_seconds)
 
+    async def test_history_records_queue_wait_and_run_ms(self) -> None:
+        from datetime import UTC, datetime, timedelta
+
+        core = QueueCore()
+        core.enqueue(["light.a", "light.b"])
+        # Pretend the first entry sat in the queue for ~1.5 s.
+        core._pending[0].queued_at = (
+            datetime.now(UTC) - timedelta(milliseconds=1500)
+        ).isoformat(timespec="milliseconds")
+
+        async def executor(entry: queue_core.QueueEntry) -> None:
+            await asyncio.sleep(0.02)
+
+        await core.drain(executor)
+        first, second = core.history
+        self.assertGreaterEqual(first["queue_wait_ms"], 1500)
+        self.assertLess(first["queue_wait_ms"], 2500)
+        self.assertGreaterEqual(first["run_ms"], 15)
+        # Second entry waited behind the first one's run time.
+        self.assertGreaterEqual(second["queue_wait_ms"], 15)
+        self.assertIsNotNone(second["started_at"])
+
+    def test_refresh_poll_ms_default_clamp_and_storage(self) -> None:
+        core = QueueCore()
+        self.assertEqual(core.refresh_poll_ms, 200)
+        self.assertEqual(core.set_refresh_poll_ms(350), 350)
+        self.assertEqual(core.set_refresh_poll_ms(1), 10)
+        self.assertEqual(core.set_refresh_poll_ms(99999), 5000)
+        self.assertEqual(core.set_refresh_poll_ms("junk"), 200)
+        core.set_refresh_poll_ms(275)
+        restored = QueueCore()
+        restored.restore(core.storage_data())
+        self.assertEqual(restored.refresh_poll_ms, 275)
+        self.assertEqual(restored.snapshot()["refresh_poll_ms"], 275)
+
+    def test_restore_without_entries_keeps_settings(self) -> None:
+        core = QueueCore()
+        core.enqueue(["light.a"])
+        core.set_paused(True)
+        core.set_refresh_poll_ms(300)
+        restored = QueueCore()
+        count = restored.restore(core.storage_data(), restore_entries=False)
+        self.assertEqual(count, 0)
+        self.assertEqual(restored.pending_count, 0)
+        self.assertTrue(restored.paused)
+        self.assertEqual(restored.refresh_poll_ms, 300)
+
 
 if __name__ == "__main__":
     unittest.main()

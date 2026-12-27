@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.2.2 — 2026-12-27
+
+- History gains **Queue wait (ms)** — how long each entry sat in the
+  queue before it started (skipped entries: until the skip decision)
+  — and **Run (ms)** columns in the panel; history records carry
+  `queue_wait_ms` and `run_ms`.
+- The Z-Wave refresh timestamp-check delay is no longer hard-coded:
+  **Z-Wave refresh poll delay** number on the device page (default
+  **200 ms**, range 10–5000 ms, persisted across restarts). The
+  refresh step still checks up to 25 times, now this far apart.
+
 ## v0.2.1 — 2026-12-27
 
 - Queue view gains an **Age** column (seconds since the entry was

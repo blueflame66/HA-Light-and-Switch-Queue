@@ -40,6 +40,9 @@ from typing import Any
 
 ALLOWED_DOMAINS = ("light", "switch")
 HISTORY_LIMIT = 50
+DEFAULT_REFRESH_POLL_MS = 200
+MIN_REFRESH_POLL_MS = 10
+MAX_REFRESH_POLL_MS = 5000
 KIND_ACTION = "action"
 KIND_REFRESH = "refresh"
 
@@ -49,7 +52,26 @@ class QueueValidationError(ValueError):
 
 
 def _now_iso() -> str:
-    return datetime.now(UTC).isoformat(timespec="seconds")
+    return datetime.now(UTC).isoformat(timespec="milliseconds")
+
+
+def _parse_iso(value: str | None) -> datetime | None:
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    return parsed
+
+
+def _ms_between(start: str | None, end: str | None) -> int | None:
+    start_dt, end_dt = _parse_iso(start), _parse_iso(end)
+    if start_dt is None or end_dt is None:
+        return None
+    return max(0, round((end_dt - start_dt).total_seconds() * 1000))
 
 
 @dataclass
@@ -62,6 +84,7 @@ class QueueEntry:
     kind: str = KIND_ACTION
     entry_id: str = field(default_factory=lambda: uuid.uuid4().hex[:8])
     queued_at: str = field(default_factory=_now_iso)
+    started_at: str | None = None
 
     @property
     def domain(self) -> str:
@@ -107,6 +130,9 @@ class QueueEntry:
             ),
             entry_id=str(data.get("entry_id") or uuid.uuid4().hex[:8]),
             queued_at=str(data.get("queued_at") or _now_iso()),
+            started_at=(
+                str(data["started_at"]) if data.get("started_at") else None
+            ),
         )
 
 
@@ -203,6 +229,7 @@ class QueueCore:
         self.paused = False
         self.history: list[dict[str, Any]] = []
         self.blocked_entities: set[str] = set()
+        self.refresh_poll_ms = DEFAULT_REFRESH_POLL_MS
         self._stopped = False
 
     # -- inspection -----------------------------------------------------
@@ -233,6 +260,7 @@ class QueueCore:
             "active": self.active.as_dict() if self.active else None,
             "queue": [entry.as_dict() for entry in self._pending],
             "blocked_entities": sorted(self.blocked_entities),
+            "refresh_poll_ms": self.refresh_poll_ms,
             "last_completed": self.last_completed,
             "last_error": self.last_error,
             "history": list(self.history),
@@ -250,11 +278,19 @@ class QueueCore:
             "entries": [entry.as_dict() for entry in entries],
             "paused": self.paused,
             "blocked_entities": sorted(self.blocked_entities),
+            "refresh_poll_ms": self.refresh_poll_ms,
             "history": list(self.history),
         }
 
-    def restore(self, data: Mapping[str, Any] | None) -> int:
-        """Load persisted entries as pending; returns how many."""
+    def restore(
+        self, data: Mapping[str, Any] | None, *, restore_entries: bool = True
+    ) -> int:
+        """Load persisted state; returns how many entries restored.
+
+        Settings, history, and paused state always restore; pending
+        entries only when ``restore_entries`` (the persist-queue
+        option) is on.
+        """
         self.paused = bool((data or {}).get("paused", False))
         self.blocked_entities = {
             str(entity_id)
@@ -265,6 +301,12 @@ class QueueCore:
             for item in (data or {}).get("history", [])
             if isinstance(item, Mapping)
         ][-HISTORY_LIMIT:]
+        self.set_refresh_poll_ms(
+            (data or {}).get("refresh_poll_ms", DEFAULT_REFRESH_POLL_MS)
+        )
+        if not restore_entries:
+            self.blocked_entities.clear()
+            return 0
         restored = 0
         for item in (data or {}).get("entries", []):
             try:
@@ -344,6 +386,17 @@ class QueueCore:
         self._stopped = False
         return entries, skipped
 
+    def set_refresh_poll_ms(self, value: Any) -> int:
+        """Set the Z-Wave refresh timestamp poll delay (ms, clamped)."""
+        try:
+            ms = int(round(float(value)))
+        except (TypeError, ValueError):
+            ms = DEFAULT_REFRESH_POLL_MS
+        self.refresh_poll_ms = max(
+            MIN_REFRESH_POLL_MS, min(MAX_REFRESH_POLL_MS, ms)
+        )
+        return self.refresh_poll_ms
+
     def set_paused(self, paused: bool) -> bool:
         """Switch test mode on/off; returns the new paused state."""
         self.paused = bool(paused)
@@ -370,10 +423,16 @@ class QueueCore:
     def _record_history(
         self, entry: QueueEntry, outcome: str, **extra: Any
     ) -> dict[str, Any]:
+        finished_at = _now_iso()
+        # How long the entry sat in the queue before it started (for a
+        # skipped entry, until the skip decision), and how long it ran.
+        wait_until = entry.started_at or finished_at
         record = {
             **entry.as_dict(),
             "outcome": outcome,
-            "finished_at": _now_iso(),
+            "finished_at": finished_at,
+            "queue_wait_ms": _ms_between(entry.queued_at, wait_until),
+            "run_ms": _ms_between(entry.started_at, finished_at),
             **extra,
         }
         self.history.append(record)
@@ -412,6 +471,7 @@ class QueueCore:
                     notify()
                 continue
             self.active = entry
+            entry.started_at = _now_iso()
             if notify:
                 notify()
             try:

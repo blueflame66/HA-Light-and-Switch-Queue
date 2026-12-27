@@ -30,7 +30,7 @@ from .const import (
 )
 from .manager import LightSwitchQueueManager
 
-PLATFORMS = [Platform.SENSOR, Platform.BUTTON, Platform.SWITCH]
+PLATFORMS = [Platform.SENSOR, Platform.BUTTON, Platform.SWITCH, Platform.NUMBER]
 
 PANEL_URL_PATH = "light-and-switch-queue"
 PANEL_MODULE_URL = "/light_and_switch_queue/queue-panel.js"
