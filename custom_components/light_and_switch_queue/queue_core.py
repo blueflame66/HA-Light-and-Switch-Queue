@@ -1,0 +1,300 @@
+"""Pure queue logic for Light and Switch Queue.
+
+This module deliberately imports nothing from Home Assistant so the queue
+rules can be unit tested on their own.  The Home Assistant facing glue
+(services, entities, storage, actually calling light/switch services)
+lives in manager.py and __init__.py.
+
+Current processing rules (v0.1.0, to be refined):
+  * FIFO: entries run strictly one at a time, in the order queued.
+  * An entry is removed from the queue once it has been executed.
+  * A failed entry is recorded in ``last_error`` and dropped, so one bad
+    entity cannot wedge the queue forever.
+  * Clearing removes pending entries only; an entry already executing
+    is allowed to finish.
+  * The same entity may appear in the queue more than once (e.g. on,
+    then later off), but only once per enqueue call.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import uuid
+from collections.abc import Awaitable, Callable, Iterable, Mapping
+from dataclasses import asdict, dataclass, field
+from datetime import UTC, datetime
+from typing import Any
+
+ALLOWED_DOMAINS = ("light", "switch")
+
+
+class QueueValidationError(ValueError):
+    """Raised when an enqueue request is not acceptable."""
+
+
+def _now_iso() -> str:
+    return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+@dataclass
+class QueueEntry:
+    """One queued light/switch operation."""
+
+    entity_id: str
+    turn_on: bool = True
+    brightness_pct: int | None = None
+    entry_id: str = field(default_factory=lambda: uuid.uuid4().hex[:8])
+    queued_at: str = field(default_factory=_now_iso)
+
+    @property
+    def domain(self) -> str:
+        return self.entity_id.split(".", 1)[0]
+
+    @property
+    def action(self) -> str:
+        return "turn_on" if self.turn_on else "turn_off"
+
+    def as_dict(self) -> dict[str, Any]:
+        data = asdict(self)
+        data["action"] = self.action
+        return data
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> QueueEntry:
+        return cls(
+            entity_id=str(data["entity_id"]),
+            turn_on=bool(data.get("turn_on", True)),
+            brightness_pct=(
+                int(data["brightness_pct"])
+                if data.get("brightness_pct") is not None
+                else None
+            ),
+            entry_id=str(data.get("entry_id") or uuid.uuid4().hex[:8]),
+            queued_at=str(data.get("queued_at") or _now_iso()),
+        )
+
+
+def validate_entity_ids(entity_ids: Iterable[str]) -> list[str]:
+    """Return the ids de-duplicated (order preserved), or raise.
+
+    Only the light and switch domains are accepted.  An entity may be
+    named only once per enqueue call; repeats within the call are
+    dropped rather than queued twice.
+    """
+    seen: set[str] = set()
+    result: list[str] = []
+    invalid: list[str] = []
+    for raw in entity_ids:
+        entity_id = str(raw).strip()
+        if not entity_id or entity_id in seen:
+            continue
+        seen.add(entity_id)
+        domain, dot, object_id = entity_id.partition(".")
+        if not dot or not object_id or domain not in ALLOWED_DOMAINS:
+            invalid.append(entity_id)
+            continue
+        result.append(entity_id)
+    if invalid:
+        raise QueueValidationError(
+            "Only light and switch entities can be queued; "
+            f"rejected: {', '.join(invalid)}"
+        )
+    if not result:
+        raise QueueValidationError("No light or switch entities were given")
+    return result
+
+
+def validate_brightness_pct(brightness_pct: Any) -> int | None:
+    """Normalise an optional brightness percentage to an int 1-100."""
+    if brightness_pct is None:
+        return None
+    try:
+        value = int(round(float(brightness_pct)))
+    except (TypeError, ValueError) as err:
+        raise QueueValidationError(
+            f"Brightness must be a percentage between 1 and 100, got {brightness_pct!r}"
+        ) from err
+    if not 1 <= value <= 100:
+        raise QueueValidationError(
+            f"Brightness must be between 1 and 100 percent, got {value}"
+        )
+    return value
+
+
+def is_dimmable(attributes: Mapping[str, Any] | None) -> bool:
+    """Whether a light's state attributes say it supports brightness."""
+    if not attributes:
+        return False
+    modes = attributes.get("supported_color_modes")
+    if modes:
+        return any(str(mode) != "onoff" for mode in modes)
+    return attributes.get("brightness") is not None
+
+
+def service_data_for(
+    entry: QueueEntry, attributes: Mapping[str, Any] | None
+) -> dict[str, Any]:
+    """Service data for executing one entry.
+
+    Brightness is sent only when turning a dimmable light on.  It is
+    never sent to switches, to non-dimmable lights, or on turn_off,
+    where some integrations would reject it.
+    """
+    data: dict[str, Any] = {"entity_id": entry.entity_id}
+    if (
+        entry.turn_on
+        and entry.domain == "light"
+        and entry.brightness_pct is not None
+        and is_dimmable(attributes)
+    ):
+        data["brightness_pct"] = entry.brightness_pct
+    return data
+
+
+Executor = Callable[[QueueEntry], Awaitable[None]]
+Notify = Callable[[], None]
+Sleep = Callable[[float], Awaitable[None]]
+
+
+class QueueCore:
+    """FIFO queue of pending operations plus the one executing now."""
+
+    def __init__(self) -> None:
+        self._pending: list[QueueEntry] = []
+        self.active: QueueEntry | None = None
+        self.last_completed: dict[str, Any] | None = None
+        self.last_error: dict[str, Any] | None = None
+        self._stopped = False
+
+    # -- inspection -----------------------------------------------------
+
+    @property
+    def pending(self) -> list[QueueEntry]:
+        return list(self._pending)
+
+    @property
+    def pending_count(self) -> int:
+        return len(self._pending)
+
+    @property
+    def remaining_count(self) -> int:
+        """Operations still to run, including the one executing now."""
+        return len(self._pending) + (1 if self.active is not None else 0)
+
+    @property
+    def processing(self) -> bool:
+        return self.active is not None
+
+    def snapshot(self) -> dict[str, Any]:
+        return {
+            "queue_length": self.remaining_count,
+            "pending_count": self.pending_count,
+            "processing": self.processing,
+            "active": self.active.as_dict() if self.active else None,
+            "queue": [entry.as_dict() for entry in self._pending],
+            "last_completed": self.last_completed,
+            "last_error": self.last_error,
+        }
+
+    def storage_data(self) -> dict[str, Any]:
+        """Entries to persist, active first.
+
+        The active entry is included so that if Home Assistant stops
+        mid-operation the entry runs again after restart
+        (at-least-once execution).
+        """
+        entries = ([self.active] if self.active else []) + self._pending
+        return {"entries": [entry.as_dict() for entry in entries]}
+
+    def restore(self, data: Mapping[str, Any] | None) -> int:
+        """Load persisted entries as pending; returns how many."""
+        restored = 0
+        for item in (data or {}).get("entries", []):
+            try:
+                entry = QueueEntry.from_dict(item)
+                validate_entity_ids([entry.entity_id])
+                entry.brightness_pct = validate_brightness_pct(
+                    entry.brightness_pct
+                )
+            except (KeyError, TypeError, ValueError):
+                continue
+            self._pending.append(entry)
+            restored += 1
+        return restored
+
+    # -- mutation -------------------------------------------------------
+
+    def enqueue(
+        self,
+        entity_ids: Iterable[str],
+        *,
+        turn_on: bool = True,
+        brightness_pct: Any = None,
+    ) -> list[QueueEntry]:
+        """Append one entry per entity; returns the entries added."""
+        brightness = validate_brightness_pct(brightness_pct)
+        entries = [
+            QueueEntry(
+                entity_id=entity_id,
+                turn_on=bool(turn_on),
+                brightness_pct=brightness,
+            )
+            for entity_id in validate_entity_ids(entity_ids)
+        ]
+        self._pending.extend(entries)
+        self._stopped = False
+        return entries
+
+    def clear(self) -> int:
+        """Remove all pending entries; returns how many were removed.
+
+        The entry currently executing, if any, is not interrupted.
+        """
+        removed = len(self._pending)
+        self._pending.clear()
+        return removed
+
+    def stop(self) -> None:
+        """Ask the drain loop to exit after the current entry."""
+        self._stopped = True
+
+    # -- processing -----------------------------------------------------
+
+    async def drain(
+        self,
+        executor: Executor,
+        *,
+        delay_seconds: float = 0.0,
+        notify: Notify | None = None,
+        sleep: Sleep = asyncio.sleep,
+    ) -> None:
+        """Execute pending entries one at a time until the queue empties.
+
+        ``executor`` performs one entry and raises on failure.  A failed
+        entry is recorded and dropped; processing continues with the
+        next entry after the inter-command delay.
+        """
+        while self._pending and not self._stopped:
+            entry = self._pending.pop(0)
+            self.active = entry
+            if notify:
+                notify()
+            try:
+                await executor(entry)
+            except Exception as err:  # noqa: BLE001 - recorded, then dropped
+                self.last_error = {
+                    **entry.as_dict(),
+                    "error": str(err) or err.__class__.__name__,
+                    "failed_at": _now_iso(),
+                }
+            else:
+                self.last_completed = {
+                    **entry.as_dict(),
+                    "completed_at": _now_iso(),
+                }
+            finally:
+                self.active = None
+                if notify:
+                    notify()
+            if self._pending and not self._stopped and delay_seconds > 0:
+                await sleep(delay_seconds)

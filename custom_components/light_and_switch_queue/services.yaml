@@ -1,0 +1,62 @@
+enqueue:
+  name: Enqueue light/switch operations
+  description: >-
+    Add one entry per selected light or switch to the queue. Entries run
+    strictly one at a time, in the order queued, and each entry is
+    removed from the queue once it has executed. An entity may be named
+    only once in a single call (repeats are dropped); call again to
+    queue the same entity a second time. The turn on/off toggle and
+    brightness apply to every entity in the call, so use separate calls
+    for entities that need different settings.
+  fields:
+    entity_id:
+      name: Lights and switches
+      description: Light and switch entities to queue, in execution order.
+      required: true
+      selector:
+        entity:
+          domain:
+            - light
+            - switch
+          multiple: true
+    turn_on:
+      name: Turn on
+      description: On turns the entities on; off turns them off.
+      required: true
+      default: true
+      selector:
+        boolean:
+    brightness_pct:
+      name: Brightness
+      description: >-
+        Optional brightness for dimmable lights being turned on. Ignored
+        for switches, non-dimmable lights, and turn-off entries. Leave
+        empty to turn lights on at their previous brightness.
+      selector:
+        number:
+          min: 1
+          max: 100
+          step: 1
+          mode: slider
+          unit_of_measurement: "%"
+
+clear_queue:
+  name: Clear queue
+  description: >-
+    Remove every pending entry from the queue. An entry that is already
+    executing is allowed to finish.
+
+get_queue:
+  name: Get queue
+  description: >-
+    Return the current queue as response data: pending entries in
+    execution order, the active entry, and the last completed or failed
+    entry. The queue sensor shows the same information in its
+    attributes.
+
+refresh_queue:
+  name: Refresh queue
+  description: >-
+    Force the queue sensor to re-publish the current queue and return
+    the queue as response data. The sensor also updates automatically
+    on every queue change.

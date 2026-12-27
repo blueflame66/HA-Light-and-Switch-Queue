@@ -1,0 +1,217 @@
+"""Tests for the pure queue logic (no Home Assistant needed).
+
+Run with:  python3 -m unittest discover -s tests -v
+"""
+
+from __future__ import annotations
+
+import asyncio
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(
+    0,
+    str(
+        Path(__file__).resolve().parents[1]
+        / "custom_components"
+        / "light_and_switch_queue"
+    ),
+)
+
+import queue_core
+from queue_core import QueueCore, QueueValidationError
+
+
+class ValidationTests(unittest.TestCase):
+    def test_only_lights_and_switches(self) -> None:
+        self.assertEqual(
+            queue_core.validate_entity_ids(["light.kitchen", "switch.pump"]),
+            ["light.kitchen", "switch.pump"],
+        )
+        for bad in (["sensor.temp"], ["light"], ["light."], [".kitchen"], []):
+            with self.assertRaises(QueueValidationError):
+                queue_core.validate_entity_ids(bad)
+
+    def test_entity_once_per_call_order_preserved(self) -> None:
+        self.assertEqual(
+            queue_core.validate_entity_ids(
+                ["switch.b", "light.a", "switch.b", "light.a", "light.c"]
+            ),
+            ["switch.b", "light.a", "light.c"],
+        )
+
+    def test_brightness_validation(self) -> None:
+        self.assertIsNone(queue_core.validate_brightness_pct(None))
+        self.assertEqual(queue_core.validate_brightness_pct(50), 50)
+        self.assertEqual(queue_core.validate_brightness_pct(50.0), 50)
+        for bad in (0, 101, "bright"):
+            with self.assertRaises(QueueValidationError):
+                queue_core.validate_brightness_pct(bad)
+
+    def test_dimmable_detection(self) -> None:
+        self.assertTrue(
+            queue_core.is_dimmable({"supported_color_modes": ["brightness"]})
+        )
+        self.assertTrue(queue_core.is_dimmable({"brightness": 128}))
+        self.assertFalse(
+            queue_core.is_dimmable({"supported_color_modes": ["onoff"]})
+        )
+        self.assertFalse(queue_core.is_dimmable({}))
+        self.assertFalse(queue_core.is_dimmable(None))
+
+    def test_brightness_only_for_dimmable_light_turn_on(self) -> None:
+        dimmable = {"supported_color_modes": ["color_temp"]}
+        plain = {"supported_color_modes": ["onoff"]}
+
+        entry = queue_core.QueueEntry("light.a", True, 40)
+        self.assertEqual(
+            queue_core.service_data_for(entry, dimmable),
+            {"entity_id": "light.a", "brightness_pct": 40},
+        )
+        self.assertEqual(
+            queue_core.service_data_for(entry, plain), {"entity_id": "light.a"}
+        )
+
+        switch = queue_core.QueueEntry("switch.a", True, 40)
+        self.assertEqual(
+            queue_core.service_data_for(switch, dimmable),
+            {"entity_id": "switch.a"},
+        )
+
+        off = queue_core.QueueEntry("light.a", False, 40)
+        self.assertEqual(
+            queue_core.service_data_for(off, dimmable), {"entity_id": "light.a"}
+        )
+
+
+class QueueBehaviourTests(unittest.IsolatedAsyncioTestCase):
+    async def test_fifo_one_at_a_time_and_removed_after_execution(self) -> None:
+        core = QueueCore()
+        core.enqueue(["light.a", "switch.b"], turn_on=True, brightness_pct=60)
+        core.enqueue(["light.a"], turn_on=False)  # same entity, later call
+
+        running: list[str] = []
+        executed: list[tuple[str, bool, int | None]] = []
+        max_concurrent = 0
+
+        async def executor(entry: queue_core.QueueEntry) -> None:
+            nonlocal max_concurrent
+            running.append(entry.entity_id)
+            max_concurrent = max(max_concurrent, len(running))
+            await asyncio.sleep(0.01)
+            executed.append((entry.entity_id, entry.turn_on, entry.brightness_pct))
+            running.remove(entry.entity_id)
+
+        await core.drain(executor)
+
+        self.assertEqual(
+            executed,
+            [("light.a", True, 60), ("switch.b", True, 60), ("light.a", False, None)],
+        )
+        self.assertEqual(max_concurrent, 1)
+        self.assertEqual(core.remaining_count, 0)
+        self.assertIsNone(core.active)
+        self.assertEqual(core.last_completed["entity_id"], "light.a")
+        self.assertIsNone(core.last_error)
+
+    async def test_delay_between_entries_not_after_last(self) -> None:
+        core = QueueCore()
+        core.enqueue(["light.a", "light.b", "light.c"])
+        sleeps: list[float] = []
+
+        async def executor(entry: queue_core.QueueEntry) -> None:
+            return None
+
+        async def fake_sleep(seconds: float) -> None:
+            sleeps.append(seconds)
+
+        await core.drain(executor, delay_seconds=0.5, sleep=fake_sleep)
+        self.assertEqual(sleeps, [0.5, 0.5])
+
+    async def test_failed_entry_recorded_dropped_and_queue_continues(self) -> None:
+        core = QueueCore()
+        core.enqueue(["light.bad", "light.good"])
+        executed: list[str] = []
+
+        async def executor(entry: queue_core.QueueEntry) -> None:
+            if entry.entity_id == "light.bad":
+                raise RuntimeError("device unreachable")
+            executed.append(entry.entity_id)
+
+        await core.drain(executor)
+
+        self.assertEqual(executed, ["light.good"])
+        self.assertEqual(core.remaining_count, 0)
+        self.assertEqual(core.last_error["entity_id"], "light.bad")
+        self.assertIn("device unreachable", core.last_error["error"])
+
+    async def test_clear_removes_pending_but_not_active(self) -> None:
+        core = QueueCore()
+        core.enqueue(["light.a", "light.b", "light.c"])
+        started = asyncio.Event()
+        release = asyncio.Event()
+        executed: list[str] = []
+
+        async def executor(entry: queue_core.QueueEntry) -> None:
+            executed.append(entry.entity_id)
+            started.set()
+            await release.wait()
+
+        task = asyncio.create_task(core.drain(executor))
+        await started.wait()
+        self.assertEqual(core.active.entity_id, "light.a")
+        self.assertEqual(core.clear(), 2)
+        release.set()
+        await task
+
+        self.assertEqual(executed, ["light.a"])
+        self.assertEqual(core.remaining_count, 0)
+
+    async def test_enqueue_while_draining_extends_queue(self) -> None:
+        core = QueueCore()
+        core.enqueue(["light.a"])
+        executed: list[str] = []
+
+        async def executor(entry: queue_core.QueueEntry) -> None:
+            executed.append(entry.entity_id)
+            if entry.entity_id == "light.a":
+                core.enqueue(["switch.late"], turn_on=False)
+
+        await core.drain(executor)
+        self.assertEqual(executed, ["light.a", "switch.late"])
+
+    def test_storage_round_trip_includes_active_first(self) -> None:
+        core = QueueCore()
+        core.enqueue(["light.a"], brightness_pct=25)
+        core.enqueue(["switch.b"], turn_on=False)
+        core.active = core._pending.pop(0)
+
+        restored = QueueCore()
+        self.assertEqual(restored.restore(core.storage_data()), 2)
+        snapshot = restored.snapshot()
+        self.assertEqual(
+            [item["entity_id"] for item in snapshot["queue"]],
+            ["light.a", "switch.b"],
+        )
+        self.assertEqual(snapshot["queue"][0]["brightness_pct"], 25)
+        self.assertEqual(snapshot["queue"][1]["action"], "turn_off")
+
+    def test_restore_skips_garbage(self) -> None:
+        core = QueueCore()
+        restored = core.restore(
+            {
+                "entries": [
+                    {"entity_id": "sensor.nope"},
+                    {"nope": True},
+                    {"entity_id": "light.ok", "brightness_pct": 999},
+                    {"entity_id": "switch.ok"},
+                ]
+            }
+        )
+        self.assertEqual(restored, 1)
+        self.assertEqual(core.pending[0].entity_id, "switch.ok")
+
+
+if __name__ == "__main__":
+    unittest.main()
