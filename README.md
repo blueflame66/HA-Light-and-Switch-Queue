@@ -71,10 +71,11 @@ queued and the resulting queue.
 ## Seeing and clearing the queue
 
 **Light Queue** in the Home Assistant sidebar is the easy view: the
-queue in execution order (entity, action, brightness, queued time),
-the entry executing now, last completed/error, and Refresh /
+queue in execution order (entity, action, brightness, queued time,
+and **age in seconds**), the entry executing now, a **History** table
+of recent completed / failed / skipped entries, and Refresh /
 Pause (test mode) / Resume / Clear queue buttons. It refreshes itself
-every 2 seconds. The same view is available as a Lovelace card,
+every second. The same view is available as a Lovelace card,
 `type: custom:light-and-switch-queue-card`. The sidebar panel can be
 turned off under Configure.
 
@@ -104,14 +105,25 @@ data), `light_and_switch_queue.refresh_queue`,
 
 ## Processing rules
 
-- FIFO, one operation at a time; each service call is awaited
+- FIFO, one operation at a time; no entry runs until the previous one
+  has finished, failed, or been skipped. Each service call is awaited
   (`blocking=True`) before the next entry starts, with the configured
   delay between entries (not after the last one).
+- **Z-Wave entities** (platform `zwave_js`) get a refresh entry
+  inserted immediately before their action entry. The refresh step
+  captures the entity's `last_updated` timestamp, calls
+  `zwave_js.refresh_value`, then checks the timestamp up to 25 times,
+  50 ms apart, for a change. If it never changes, the refresh step
+  fails (shown in History) and that entity is blocked: its action
+  entry and every later entry for the same entity are skipped (also
+  shown in History) until the queue is completely drained, at which
+  point the block clears. Other entities are unaffected.
 - An entry is removed from the queue after it executes.
 - If an entry fails (for example the entity no longer exists), the
-  failure is recorded in the sensor's `last_error` attribute, the entry
-  is dropped, and processing continues — one bad entity cannot wedge
-  the queue.
+  failure is recorded in History and the sensor's `last_error`
+  attribute, the entry is dropped, and processing continues — one bad
+  entity cannot wedge the queue. History (last 50 outcomes) persists
+  across restarts.
 - Pending entries are persisted (unless turned off in Configure) and
   resume after a Home Assistant restart. Execution is at-least-once:
   an operation interrupted mid-flight by a restart runs again.

@@ -5,7 +5,7 @@ rules can be unit tested on their own.  The Home Assistant facing glue
 (services, entities, storage, actually calling light/switch services)
 lives in manager.py and __init__.py.
 
-Current processing rules (v0.1.0, to be refined):
+Current processing rules:
   * FIFO: entries run strictly one at a time, in the order queued.
   * An entry is removed from the queue once it has been executed.
   * A failed entry is recorded in ``last_error`` and dropped, so one bad
@@ -17,6 +17,16 @@ Current processing rules (v0.1.0, to be refined):
   * Test mode (paused): entries accumulate without being processed
     until processing is resumed.  An entry already executing when
     pause is switched on is allowed to finish.
+  * No entry runs until the previous one has finished (completed,
+    failed, or been skipped/rescheduled).
+  * A Z-Wave action entry is preceded by a refresh entry for the same
+    entity (``kind="refresh"``).  If the refresh fails to produce a
+    timestamp change, that entity is blocked: its action entry and
+    every later entry for the same entity are skipped (recorded in
+    history) until the queue is completely drained, then the block
+    clears.
+  * Every finished entry lands in ``history`` (newest last, capped):
+    completed, failed, and skipped outcomes are all shown.
 """
 
 from __future__ import annotations
@@ -29,6 +39,9 @@ from datetime import UTC, datetime
 from typing import Any
 
 ALLOWED_DOMAINS = ("light", "switch")
+HISTORY_LIMIT = 50
+KIND_ACTION = "action"
+KIND_REFRESH = "refresh"
 
 
 class QueueValidationError(ValueError):
@@ -46,6 +59,7 @@ class QueueEntry:
     entity_id: str
     turn_on: bool = True
     brightness_pct: int | None = None
+    kind: str = KIND_ACTION
     entry_id: str = field(default_factory=lambda: uuid.uuid4().hex[:8])
     queued_at: str = field(default_factory=_now_iso)
 
@@ -55,11 +69,25 @@ class QueueEntry:
 
     @property
     def action(self) -> str:
+        if self.kind == KIND_REFRESH:
+            return "refresh"
         return "turn_on" if self.turn_on else "turn_off"
+
+    @property
+    def age_seconds(self) -> int:
+        """Whole seconds since the entry was queued."""
+        try:
+            queued = datetime.fromisoformat(self.queued_at)
+        except ValueError:
+            return 0
+        if queued.tzinfo is None:
+            queued = queued.replace(tzinfo=UTC)
+        return max(0, int((datetime.now(UTC) - queued).total_seconds()))
 
     def as_dict(self) -> dict[str, Any]:
         data = asdict(self)
         data["action"] = self.action
+        data["age_seconds"] = self.age_seconds
         return data
 
     @classmethod
@@ -71,6 +99,11 @@ class QueueEntry:
                 int(data["brightness_pct"])
                 if data.get("brightness_pct") is not None
                 else None
+            ),
+            kind=(
+                KIND_REFRESH
+                if data.get("kind") == KIND_REFRESH
+                else KIND_ACTION
             ),
             entry_id=str(data.get("entry_id") or uuid.uuid4().hex[:8]),
             queued_at=str(data.get("queued_at") or _now_iso()),
@@ -154,7 +187,7 @@ def service_data_for(
     return data
 
 
-Executor = Callable[[QueueEntry], Awaitable[None]]
+Executor = Callable[[QueueEntry], Awaitable[dict[str, Any] | None]]
 Notify = Callable[[], None]
 Sleep = Callable[[float], Awaitable[None]]
 
@@ -168,6 +201,8 @@ class QueueCore:
         self.last_completed: dict[str, Any] | None = None
         self.last_error: dict[str, Any] | None = None
         self.paused = False
+        self.history: list[dict[str, Any]] = []
+        self.blocked_entities: set[str] = set()
         self._stopped = False
 
     # -- inspection -----------------------------------------------------
@@ -197,8 +232,10 @@ class QueueCore:
             "paused": self.paused,
             "active": self.active.as_dict() if self.active else None,
             "queue": [entry.as_dict() for entry in self._pending],
+            "blocked_entities": sorted(self.blocked_entities),
             "last_completed": self.last_completed,
             "last_error": self.last_error,
+            "history": list(self.history),
         }
 
     def storage_data(self) -> dict[str, Any]:
@@ -212,11 +249,22 @@ class QueueCore:
         return {
             "entries": [entry.as_dict() for entry in entries],
             "paused": self.paused,
+            "blocked_entities": sorted(self.blocked_entities),
+            "history": list(self.history),
         }
 
     def restore(self, data: Mapping[str, Any] | None) -> int:
         """Load persisted entries as pending; returns how many."""
         self.paused = bool((data or {}).get("paused", False))
+        self.blocked_entities = {
+            str(entity_id)
+            for entity_id in (data or {}).get("blocked_entities", [])
+        }
+        self.history = [
+            dict(item)
+            for item in (data or {}).get("history", [])
+            if isinstance(item, Mapping)
+        ][-HISTORY_LIMIT:]
         restored = 0
         for item in (data or {}).get("entries", []):
             try:
@@ -259,10 +307,11 @@ class QueueCore:
         """Append entries with per-entry settings.
 
         Each spec is a mapping with ``entity_id`` and optional
-        ``turn_on`` (default True) and ``brightness_pct``.  An entity
-        may be named only once per call: later repeats are skipped and
-        returned in the second list.  Returns (entries added, skipped
-        duplicate entity ids).
+        ``turn_on`` (default True), ``brightness_pct``, and
+        ``refresh_first`` (insert a Z-Wave refresh entry immediately
+        before this action entry).  An entity may be named only once
+        per call: later repeats are skipped and returned in the second
+        list.  Returns (entries added, skipped duplicate entity ids).
         """
         specs = list(specs)
         if not specs:
@@ -278,6 +327,10 @@ class QueueCore:
                 skipped.append(entity_id)
                 continue
             seen.add(entity_id)
+            if spec.get("refresh_first"):
+                entries.append(
+                    QueueEntry(entity_id=entity_id, kind=KIND_REFRESH)
+                )
             entries.append(
                 QueueEntry(
                     entity_id=entity_id,
@@ -303,6 +356,9 @@ class QueueCore:
         """
         removed = len(self._pending)
         self._pending.clear()
+        if self.active is None:
+            # Queue is complete; refresh-failure blocks end with it.
+            self.blocked_entities.clear()
         return removed
 
     def stop(self) -> None:
@@ -310,6 +366,19 @@ class QueueCore:
         self._stopped = True
 
     # -- processing -----------------------------------------------------
+
+    def _record_history(
+        self, entry: QueueEntry, outcome: str, **extra: Any
+    ) -> dict[str, Any]:
+        record = {
+            **entry.as_dict(),
+            "outcome": outcome,
+            "finished_at": _now_iso(),
+            **extra,
+        }
+        self.history.append(record)
+        del self.history[:-HISTORY_LIMIT]
+        return record
 
     async def drain(
         self,
@@ -321,28 +390,47 @@ class QueueCore:
     ) -> None:
         """Execute pending entries one at a time until the queue empties.
 
-        ``executor`` performs one entry and raises on failure.  A failed
-        entry is recorded and dropped; processing continues with the
-        next entry after the inter-command delay.
+        No entry starts until the previous one has finished, failed,
+        or been skipped.  ``executor`` performs one entry, may return a
+        detail dict for history, and raises on failure.  A failed
+        refresh entry blocks its entity: the following action entry
+        and every later entry for that entity are skipped (recorded in
+        history) until the queue is completely drained.
         """
         while self._pending and not self._stopped and not self.paused:
             entry = self._pending.pop(0)
+            if entry.entity_id in self.blocked_entities:
+                self._record_history(
+                    entry,
+                    "skipped",
+                    reason=(
+                        f"Skipped: {entry.entity_id} is blocked after a "
+                        "failed Z-Wave refresh until the queue completes"
+                    ),
+                )
+                if notify:
+                    notify()
+                continue
             self.active = entry
             if notify:
                 notify()
             try:
-                await executor(entry)
+                detail = await executor(entry)
             except Exception as err:  # noqa: BLE001 - recorded, then dropped
-                self.last_error = {
-                    **entry.as_dict(),
-                    "error": str(err) or err.__class__.__name__,
-                    "failed_at": _now_iso(),
-                }
+                message = str(err) or err.__class__.__name__
+                if entry.kind == KIND_REFRESH:
+                    self.blocked_entities.add(entry.entity_id)
+                self.last_error = self._record_history(
+                    entry, "failed", error=message
+                )
+                self.last_error["failed_at"] = self.last_error["finished_at"]
             else:
-                self.last_completed = {
-                    **entry.as_dict(),
-                    "completed_at": _now_iso(),
-                }
+                self.last_completed = self._record_history(
+                    entry, "completed", **(detail or {})
+                )
+                self.last_completed["completed_at"] = self.last_completed[
+                    "finished_at"
+                ]
             finally:
                 self.active = None
                 if notify:
@@ -354,3 +442,8 @@ class QueueCore:
                 and delay_seconds > 0
             ):
                 await sleep(delay_seconds)
+        if not self._pending and self.active is None:
+            # Queue complete: refresh-failure blocks end here.
+            self.blocked_entities.clear()
+            if notify:
+                notify()

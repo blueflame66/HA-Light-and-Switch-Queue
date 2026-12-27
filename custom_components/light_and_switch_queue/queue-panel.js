@@ -1,6 +1,7 @@
 // Light and Switch Queue panel + Lovelace card.
 // Panel: sidebar "Light Queue". Card: type: custom:light-and-switch-queue-card
-// Shows the queue in execution order and refreshes itself every 2 seconds.
+// Shows the queue in execution order (with each entry's age in seconds)
+// and the recent history; refreshes itself every second.
 class LightAndSwitchQueuePanel extends HTMLElement {
   set hass(hass) {
     this._hass = hass;
@@ -8,7 +9,7 @@ class LightAndSwitchQueuePanel extends HTMLElement {
       this._loaded = true;
       this._render();
       this._load();
-      this._timer = setInterval(() => this._load(), 2000);
+      this._timer = setInterval(() => this._load(), 1000);
     }
   }
   disconnectedCallback() {
@@ -34,6 +35,15 @@ class LightAndSwitchQueuePanel extends HTMLElement {
     const state = this._hass && this._hass.states[entityId];
     const name = state && state.attributes && state.attributes.friendly_name;
     return name ? `${name} (${entityId})` : entityId;
+  }
+  _age(entry) {
+    const queued = Date.parse(entry.queued_at);
+    if (isNaN(queued)) return entry.age_seconds != null ? entry.age_seconds + "s" : "—";
+    return Math.max(0, Math.floor((Date.now() - queued) / 1000)) + "s";
+  }
+  _actionLabel(entry) {
+    if (entry.kind === "refresh" || entry.action === "refresh") return "Refresh Z-Wave values";
+    return entry.action === "turn_on" ? "Turn on" : "Turn off";
   }
   _when(iso) {
     if (!iso) return "";
@@ -67,6 +77,7 @@ class LightAndSwitchQueuePanel extends HTMLElement {
         <span id="summary" class="muted"></span>
       </div>
       <div class="card"><div id="queue"></div></div>
+      <div class="card"><h3>History</h3><div id="history"></div></div>
       <div class="card"><div id="last" class="muted"></div></div>
     </div>`;
     this.querySelector("#refresh").onclick = async () => {
@@ -114,6 +125,13 @@ class LightAndSwitchQueuePanel extends HTMLElement {
     const queue = data.queue || [];
     pauseBtn.textContent = data.paused ? "Resume processing" : "Pause (test mode)";
     banner.innerHTML = "";
+    if (data.blocked_entities && data.blocked_entities.length) {
+      const div = document.createElement("div");
+      div.className = "banner paused";
+      div.textContent = "Blocked after a failed Z-Wave refresh (downstream entries skipped until the queue completes): " +
+        data.blocked_entities.map((e) => this._friendly(e)).join(", ");
+      banner.append(div);
+    }
     if (data.paused) {
       const div = document.createElement("div");
       div.className = "banner paused";
@@ -132,7 +150,7 @@ class LightAndSwitchQueuePanel extends HTMLElement {
     } else {
       const table = document.createElement("table");
       const head = document.createElement("tr");
-      for (const text of ["#", "Entity", "Action", "Brightness", "Queued"]) {
+      for (const text of ["#", "Entity", "Action", "Brightness", "Queued", "Age"]) {
         const th = document.createElement("th");
         th.textContent = text;
         head.append(th);
@@ -140,9 +158,10 @@ class LightAndSwitchQueuePanel extends HTMLElement {
       table.append(head);
       const describe = (entry) => [
         this._friendly(entry.entity_id),
-        entry.action === "turn_on" ? "Turn on" : "Turn off",
+        this._actionLabel(entry),
         entry.brightness_pct != null ? entry.brightness_pct + "%" : "—",
         this._when(entry.queued_at),
+        this._age(entry),
       ];
       if (data.active) table.append(this._row(["▶", ...describe(data.active)], "active"));
       queue.forEach((entry, i) => table.append(this._row([String(i + 1), ...describe(entry)])));
@@ -159,6 +178,36 @@ class LightAndSwitchQueuePanel extends HTMLElement {
     }
     last.textContent = lines.join("\n") || "Nothing has run yet.";
     last.style.whiteSpace = "pre-wrap";
+    const historyBox = this.querySelector("#history");
+    if (historyBox) {
+      historyBox.innerHTML = "";
+      const history = (data.history || []).slice().reverse();
+      if (!history.length) {
+        const p = document.createElement("p");
+        p.className = "muted";
+        p.textContent = "Nothing has run yet.";
+        historyBox.append(p);
+      } else {
+        const table = document.createElement("table");
+        const head = document.createElement("tr");
+        for (const text of ["Finished", "Entity", "Action", "Outcome", "Detail"]) {
+          const th = document.createElement("th");
+          th.textContent = text;
+          head.append(th);
+        }
+        table.append(head);
+        for (const entry of history) {
+          table.append(this._row([
+            this._when(entry.finished_at),
+            this._friendly(entry.entity_id),
+            this._actionLabel(entry),
+            entry.outcome || "",
+            entry.error || entry.reason || entry.detail || "",
+          ]));
+        }
+        historyBox.append(table);
+      }
+    }
   }
 }
 customElements.define("light-and-switch-queue-panel", LightAndSwitchQueuePanel);

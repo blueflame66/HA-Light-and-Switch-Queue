@@ -290,6 +290,105 @@ class QueueBehaviourTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(restored.paused)
         self.assertEqual(restored.pending_count, 1)
 
+    async def test_zwave_refresh_entry_inserted_before_action(self) -> None:
+        core = QueueCore()
+        entries, skipped = core.enqueue_specs(
+            [
+                {"entity_id": "switch.garage", "turn_on": False, "refresh_first": True},
+                {"entity_id": "light.kitchen", "turn_on": True, "brightness_pct": 50},
+            ]
+        )
+        self.assertEqual(skipped, [])
+        self.assertEqual(
+            [(e.entity_id, e.kind, e.action) for e in entries],
+            [
+                ("switch.garage", "refresh", "refresh"),
+                ("switch.garage", "action", "turn_off"),
+                ("light.kitchen", "action", "turn_on"),
+            ],
+        )
+        snapshot = core.snapshot()
+        self.assertIn("age_seconds", snapshot["queue"][0])
+        self.assertGreaterEqual(snapshot["queue"][0]["age_seconds"], 0)
+
+    async def test_failed_refresh_blocks_downstream_same_entity_only(self) -> None:
+        core = QueueCore()
+        core.enqueue_specs(
+            [{"entity_id": "switch.garage", "turn_on": False, "refresh_first": True}]
+        )
+        # Later calls queue more for the same entity, plus another entity.
+        core.enqueue_specs(
+            [{"entity_id": "switch.garage", "turn_on": True, "refresh_first": True}]
+        )
+        core.enqueue(["light.kitchen"])
+        executed = []
+
+        async def executor(entry: queue_core.QueueEntry):
+            executed.append((entry.entity_id, entry.kind))
+            if entry.kind == "refresh":
+                raise RuntimeError("no timestamp change after 25 checks")
+            return None
+
+        await core.drain(executor)
+
+        # Refresh failed; its action and the later garage refresh+action
+        # were skipped; the unrelated light still ran.
+        self.assertEqual(
+            executed, [("switch.garage", "refresh"), ("light.kitchen", "action")]
+        )
+        outcomes = [(h["entity_id"], h["kind"], h["outcome"]) for h in core.history]
+        self.assertEqual(
+            outcomes,
+            [
+                ("switch.garage", "refresh", "failed"),
+                ("switch.garage", "action", "skipped"),
+                ("switch.garage", "refresh", "skipped"),
+                ("switch.garage", "action", "skipped"),
+                ("light.kitchen", "action", "completed"),
+            ],
+        )
+        self.assertIn("blocked", core.history[1]["reason"])
+        # Queue complete: the block has cleared, so a fresh enqueue runs.
+        self.assertEqual(core.blocked_entities, set())
+        core.enqueue_specs(
+            [{"entity_id": "switch.garage", "turn_on": True, "refresh_first": True}]
+        )
+
+        async def ok_executor(entry: queue_core.QueueEntry):
+            executed.append((entry.entity_id, entry.kind))
+            return {"detail": "timestamp changed"} if entry.kind == "refresh" else None
+
+        await core.drain(ok_executor)
+        self.assertEqual(
+            executed[-2:],
+            [("switch.garage", "refresh"), ("switch.garage", "action")],
+        )
+        self.assertEqual(core.history[-2]["detail"], "timestamp changed")
+
+    def test_history_blocked_and_kind_survive_storage(self) -> None:
+        core = QueueCore()
+        core.enqueue_specs(
+            [{"entity_id": "switch.garage", "refresh_first": True}]
+        )
+        core.blocked_entities.add("switch.other")
+        core.history.append({"entity_id": "light.a", "outcome": "completed"})
+        restored = QueueCore()
+        self.assertEqual(restored.restore(core.storage_data()), 2)
+        self.assertEqual(
+            [(e.entity_id, e.kind) for e in restored.pending],
+            [("switch.garage", "refresh"), ("switch.garage", "action")],
+        )
+        self.assertEqual(restored.blocked_entities, {"switch.other"})
+        self.assertEqual(restored.history[0]["outcome"], "completed")
+
+    def test_age_seconds(self) -> None:
+        from datetime import UTC, datetime, timedelta
+
+        entry = queue_core.QueueEntry("light.a")
+        entry.queued_at = (datetime.now(UTC) - timedelta(seconds=42)).isoformat()
+        self.assertIn(entry.age_seconds, (42, 43))
+        self.assertEqual(entry.as_dict()["age_seconds"], entry.age_seconds)
+
 
 if __name__ == "__main__":
     unittest.main()

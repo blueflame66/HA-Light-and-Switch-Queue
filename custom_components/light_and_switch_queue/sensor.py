@@ -25,8 +25,10 @@ class QueueSensor(LightSwitchQueueEntity, SensorEntity):
     """State is the number of operations still to run (active included).
 
     The ``queue`` attribute lists the pending entries in execution
-    order; ``active`` is the entry executing right now.  The sensor
-    updates on every queue change, and the Refresh queue button (or
+    order (each with ``age_seconds``); ``active`` is the entry
+    executing right now; ``history`` holds recent completed, failed,
+    and skipped entries.  The sensor updates on every queue change,
+    and the Refresh queue button (or
     ``light_and_switch_queue.refresh_queue`` service) forces a
     re-publish.
     """
@@ -35,6 +37,9 @@ class QueueSensor(LightSwitchQueueEntity, SensorEntity):
     _attr_native_unit_of_measurement = "operations"
     _attr_state_class = SensorStateClass.MEASUREMENT
     _attr_suggested_display_precision = 0
+    _unrecorded_attributes = frozenset(
+        {"queue", "active", "history", "last_completed", "last_error"}
+    )
 
     def __init__(self, manager: LightSwitchQueueManager, entry: ConfigEntry) -> None:
         super().__init__(manager, entry, "queue", "Pending operations")

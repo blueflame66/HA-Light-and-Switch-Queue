@@ -1,5 +1,26 @@
 # Changelog
 
+## v0.2.1 — 2026-12-27
+
+- Queue view gains an **Age** column (seconds since the entry was
+  queued, ticking every second); entries in service responses and
+  sensor attributes carry `age_seconds`.
+- Z-Wave entities get a **refresh entry** inserted immediately before
+  their action entry. It calls `zwave_js.refresh_value`, then checks
+  the entity's `last_updated` timestamp up to 25 times, 50 ms apart,
+  for a change from the timestamp captured immediately before the
+  refresh. No change = the refresh step fails.
+- A failed refresh **blocks that entity until the queue completes**:
+  its action entry and every later entry for the same entity are
+  skipped; other entities keep running. The block clears when the
+  queue drains.
+- **History**: the panel (and sensor `history` attribute) shows recent
+  completed, failed, and skipped entries with the reason/detail —
+  including refresh failures and blocked skips. History persists
+  across restarts (last 50).
+- No entry runs until the previous one has finished, failed, or been
+  skipped (unchanged, now stated explicitly).
+
 ## v0.2.0 — 2026-12-27
 
 - Per-entry enqueue: `entries` list in one call/step, each row with its

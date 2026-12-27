@@ -15,6 +15,7 @@ from typing import Any
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.storage import Store
 
 from .const import (
@@ -22,10 +23,14 @@ from .const import (
     CONF_PERSIST_QUEUE,
     DEFAULT_DELAY_SECONDS,
     DEFAULT_PERSIST_QUEUE,
+    REFRESH_ATTEMPTS,
+    REFRESH_POLL_SECONDS,
     STORAGE_KEY,
     STORAGE_VERSION,
+    ZWAVE_PLATFORM,
 )
 from .queue_core import (
+    KIND_REFRESH,
     QueueCore,
     QueueEntry,
     QueueValidationError,
@@ -132,6 +137,9 @@ class LightSwitchQueueManager:
             for entity_id in (entity_ids or [])
         ]
         specs.extend(dict(entry) for entry in (entries or []))
+        for spec in specs:
+            if self._is_zwave(str(spec.get("entity_id", ""))):
+                spec["refresh_first"] = True
         try:
             queued, skipped = self.core.enqueue_specs(specs)
         except QueueValidationError as err:
@@ -205,7 +213,18 @@ class LightSwitchQueueManager:
                 name="light_and_switch_queue_worker",
             )
 
-    async def _async_execute(self, entry: QueueEntry) -> None:
+    def _is_zwave(self, entity_id: str) -> bool:
+        registry_entry = er.async_get(self.hass).async_get(entity_id)
+        return (
+            registry_entry is not None
+            and registry_entry.platform == ZWAVE_PLATFORM
+        )
+
+    async def _async_execute(
+        self, entry: QueueEntry
+    ) -> dict[str, Any] | None:
+        if entry.kind == KIND_REFRESH:
+            return await self._async_refresh_zwave(entry)
         state = self.hass.states.get(entry.entity_id)
         if state is None:
             raise HomeAssistantError(
@@ -217,4 +236,53 @@ class LightSwitchQueueManager:
         )
         await self.hass.services.async_call(
             entry.domain, entry.action, data, blocking=True
+        )
+        return None
+
+    async def _async_refresh_zwave(
+        self, entry: QueueEntry
+    ) -> dict[str, Any]:
+        """Refresh a Z-Wave entity and wait for its timestamp to move.
+
+        Captures the entity's ``last_updated`` immediately before
+        calling ``zwave_js.refresh_value``, then checks up to
+        REFRESH_ATTEMPTS times, REFRESH_POLL_SECONDS apart, for the
+        timestamp to change.  No change means this step fails, which
+        blocks downstream entries for the entity until the queue
+        completes (handled in QueueCore.drain).
+        """
+        state = self.hass.states.get(entry.entity_id)
+        if state is None:
+            raise HomeAssistantError(
+                f"{entry.entity_id} does not exist (any more); "
+                "Z-Wave refresh cannot run"
+            )
+        timestamp_before = state.last_updated
+        _LOGGER.debug(
+            "Refreshing Z-Wave values for %s (timestamp before: %s)",
+            entry.entity_id,
+            timestamp_before,
+        )
+        await self.hass.services.async_call(
+            ZWAVE_PLATFORM,
+            "refresh_value",
+            {"entity_id": entry.entity_id},
+            blocking=True,
+        )
+        for attempt in range(1, REFRESH_ATTEMPTS + 1):
+            current = self.hass.states.get(entry.entity_id)
+            if current is not None and current.last_updated != timestamp_before:
+                return {
+                    "detail": (
+                        "Z-Wave timestamp changed after "
+                        f"{attempt} check(s)"
+                    ),
+                    "refresh_attempts": attempt,
+                }
+            if attempt < REFRESH_ATTEMPTS:
+                await asyncio.sleep(REFRESH_POLL_SECONDS)
+        raise HomeAssistantError(
+            f"Z-Wave refresh produced no timestamp change for "
+            f"{entry.entity_id} after {REFRESH_ATTEMPTS} checks "
+            f"({int(REFRESH_POLL_SECONDS * 1000)} ms apart)"
         )
