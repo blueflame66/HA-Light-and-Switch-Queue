@@ -12,8 +12,10 @@ from homeassistant.helpers import selector
 from .const import (
     CONF_DELAY_SECONDS,
     CONF_PERSIST_QUEUE,
+    CONF_SHOW_SIDEBAR,
     DEFAULT_DELAY_SECONDS,
     DEFAULT_PERSIST_QUEUE,
+    DEFAULT_SHOW_SIDEBAR,
     DOMAIN,
 )
 
@@ -36,6 +38,10 @@ def _schema(defaults: dict[str, Any]) -> vol.Schema:
             vol.Required(
                 CONF_PERSIST_QUEUE,
                 default=defaults.get(CONF_PERSIST_QUEUE, DEFAULT_PERSIST_QUEUE),
+            ): selector.BooleanSelector(),
+            vol.Required(
+                CONF_SHOW_SIDEBAR,
+                default=defaults.get(CONF_SHOW_SIDEBAR, DEFAULT_SHOW_SIDEBAR),
             ): selector.BooleanSelector(),
         }
     )

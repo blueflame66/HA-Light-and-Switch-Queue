@@ -16,24 +16,36 @@ queue keeps growing as more operations are enqueued while it drains.
 2. Install **Light and Switch Queue**, then restart Home Assistant.
 3. Settings → Devices & services → Add integration →
    **Light and Switch Queue**. Set the delay between operations
-   (default 0.5 s) and whether pending operations survive a restart
-   (default: yes). Both can be changed later under Configure.
+   (default 0.5 s), whether pending operations survive a restart
+   (default: yes), and whether the **Light Queue** panel shows in the
+   sidebar (default: yes). All can be changed later under Configure.
 
 ## Queueing operations
 
 Call the **`light_and_switch_queue.enqueue`** service (Developer tools
-→ Actions, or from an automation/script):
+→ Actions, or as a step in a script/automation). There are two ways to
+name operations in one call, and they can be combined:
 
-| Field | Meaning |
-|---|---|
-| Lights and switches | One or more `light` / `switch` entities. Each entity may be named only once in a single call; repeats are dropped. Entries run in the order listed. |
-| Turn on | Toggle: on = turn on, off = turn off. Applies to every entity in the call. |
-| Brightness | Optional slider/input, 1–100%. Applied only to dimmable lights being turned on; ignored for switches, non-dimmable lights, and turn-off entries. Leave empty to keep the previous brightness. |
+**Entries** — one row per operation, each with its own settings. In the
+UI each row has a light/switch picker, a turn on/off toggle, and a
+brightness slider/input. Rows run in the order listed:
 
-The toggle and brightness apply to the whole call, so use one call per
-entity (or per group sharing the same settings) when entities need
-different treatment. The same entity can be queued again by a later
-call — for example turn on now, turn off later in the same queue.
+```yaml
+action: light_and_switch_queue.enqueue
+data:
+  entries:
+    - entity_id: light.kitchen
+      turn_on: true
+      brightness_pct: 60
+    - entity_id: switch.water_pump
+      turn_on: false
+    - entity_id: light.hallway
+      turn_on: true
+      brightness_pct: 25
+```
+
+**Shared group** — several entities sharing one toggle/brightness,
+queued before any Entries rows:
 
 ```yaml
 action: light_and_switch_queue.enqueue
@@ -45,19 +57,29 @@ data:
   brightness_pct: 60
 ```
 
-```yaml
-action: light_and_switch_queue.enqueue
-data:
-  entity_id: switch.water_pump
-  turn_on: false
-```
+Rules either way: only `light` / `switch` entities; an entity may be
+named only once in a single call (repeats are skipped and reported in
+the response as `skipped_duplicates`); brightness (1–100%) applies only
+to dimmable lights being turned on and is ignored for switches,
+non-dimmable lights, and turn-off entries — leave it out to keep the
+previous brightness. The same entity can be queued again by a later
+call — for example turn on now, turn off later in the same queue.
 
 The service returns response data (when requested) listing the entries
 queued and the resulting queue.
 
 ## Seeing and clearing the queue
 
-The integration creates one device, **Light and Switch Queue**, with:
+**Light Queue** in the Home Assistant sidebar is the easy view: the
+queue in execution order (entity, action, brightness, queued time),
+the entry executing now, last completed/error, and Refresh /
+Pause (test mode) / Resume / Clear queue buttons. It refreshes itself
+every 2 seconds. The same view is available as a Lovelace card,
+`type: custom:light-and-switch-queue-card`. The sidebar panel can be
+turned off under Configure.
+
+The integration also creates one device, **Light and Switch Queue**,
+with:
 
 - **Pending operations** sensor — state is the number of operations
   still to run (including the one executing now). Attributes list the
@@ -68,12 +90,19 @@ The integration creates one device, **Light and Switch Queue**, with:
   already executing is allowed to finish.
 - **Refresh queue** button — forces the sensor to re-publish the
   current queue.
+- **Test mode (pause processing)** switch — while on, entries
+  accumulate in the queue and nothing executes, so you can inspect
+  what a script queued before letting it run. An entry already
+  executing finishes first. Turn it off to resume processing in
+  order. The paused state survives a restart.
 
 Matching services: `light_and_switch_queue.clear_queue`,
 `light_and_switch_queue.get_queue` (returns the queue as response
-data), and `light_and_switch_queue.refresh_queue`.
+data), `light_and_switch_queue.refresh_queue`,
+`light_and_switch_queue.pause_queue`, and
+`light_and_switch_queue.resume_queue`.
 
-## Processing rules (v0.1.0)
+## Processing rules
 
 - FIFO, one operation at a time; each service call is awaited
   (`blocking=True`) before the next entry starts, with the configured

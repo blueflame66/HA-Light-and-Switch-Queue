@@ -1,18 +1,52 @@
 enqueue:
   name: Enqueue light/switch operations
   description: >-
-    Add one entry per selected light or switch to the queue. Entries run
-    strictly one at a time, in the order queued, and each entry is
-    removed from the queue once it has executed. An entity may be named
-    only once in a single call (repeats are dropped); call again to
-    queue the same entity a second time. The turn on/off toggle and
-    brightness apply to every entity in the call, so use separate calls
-    for entities that need different settings.
+    Add entries to the queue; they run strictly one at a time, in the
+    order queued, and each entry is removed once it has executed. Use
+    "Entries" for per-entity settings (each row has its own entity,
+    turn on/off toggle, and brightness), or "Lights and switches" with
+    one shared toggle/brightness for a group. Both may be used in one
+    call; the shared group queues first. An entity may be named only
+    once in a single call — repeats are skipped and reported. Call
+    again to queue the same entity a second time.
   fields:
+    entries:
+      name: Entries (per-entity settings)
+      description: >-
+        One row per operation, in execution order. Brightness applies
+        only to dimmable lights being turned on.
+      selector:
+        object:
+          label_field: entity_id
+          multiple: true
+          fields:
+            entity_id:
+              label: Light or switch
+              required: true
+              selector:
+                entity:
+                  domain:
+                    - light
+                    - switch
+            turn_on:
+              label: Turn on
+              default: true
+              selector:
+                boolean:
+            brightness_pct:
+              label: Brightness
+              selector:
+                number:
+                  min: 1
+                  max: 100
+                  step: 1
+                  mode: slider
+                  unit_of_measurement: "%"
     entity_id:
-      name: Lights and switches
-      description: Light and switch entities to queue, in execution order.
-      required: true
+      name: Lights and switches (shared settings)
+      description: >-
+        Optional group sharing the toggle and brightness below, queued
+        before any Entries rows.
       selector:
         entity:
           domain:
@@ -20,18 +54,17 @@ enqueue:
             - switch
           multiple: true
     turn_on:
-      name: Turn on
-      description: On turns the entities on; off turns them off.
-      required: true
+      name: Turn on (shared group)
+      description: On turns the shared group on; off turns it off.
       default: true
       selector:
         boolean:
     brightness_pct:
-      name: Brightness
+      name: Brightness (shared group)
       description: >-
-        Optional brightness for dimmable lights being turned on. Ignored
-        for switches, non-dimmable lights, and turn-off entries. Leave
-        empty to turn lights on at their previous brightness.
+        Optional brightness for dimmable lights in the shared group
+        being turned on. Ignored for switches, non-dimmable lights,
+        and turn-off entries.
       selector:
         number:
           min: 1
@@ -39,6 +72,19 @@ enqueue:
           step: 1
           mode: slider
           unit_of_measurement: "%"
+
+pause_queue:
+  name: Pause queue (test mode)
+  description: >-
+    Hold entries in the queue without processing them, for testing.
+    An entry already executing finishes first. Same as turning on the
+    Test mode (pause processing) switch.
+
+resume_queue:
+  name: Resume queue
+  description: >-
+    Leave test mode and process the queue in order. Same as turning
+    off the Test mode (pause processing) switch.
 
 clear_queue:
   name: Clear queue
@@ -50,13 +96,13 @@ get_queue:
   name: Get queue
   description: >-
     Return the current queue as response data: pending entries in
-    execution order, the active entry, and the last completed or failed
-    entry. The queue sensor shows the same information in its
-    attributes.
+    execution order, the active entry, paused state, and the last
+    completed or failed entry. The Light Queue sidebar panel and the
+    queue sensor show the same information.
 
 refresh_queue:
   name: Refresh queue
   description: >-
     Force the queue sensor to re-publish the current queue and return
-    the queue as response data. The sensor also updates automatically
-    on every queue change.
+    the queue as response data. The sensor and panel also update
+    automatically.

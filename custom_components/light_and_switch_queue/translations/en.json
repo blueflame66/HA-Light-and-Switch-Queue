@@ -7,7 +7,8 @@
       "user": {
         "data": {
           "delay_seconds": "Delay between operations",
-          "persist_queue": "Keep pending operations across a Home Assistant restart"
+          "persist_queue": "Keep pending operations across a Home Assistant restart",
+          "show_sidebar": "Show Light Queue in the sidebar"
         },
         "description": "Queued light and switch operations run strictly one at a time, in the order they were queued. Add operations with the light_and_switch_queue.enqueue service.",
         "title": "Light and Switch Queue"
@@ -19,7 +20,8 @@
       "init": {
         "data": {
           "delay_seconds": "Delay between operations",
-          "persist_queue": "Keep pending operations across a Home Assistant restart"
+          "persist_queue": "Keep pending operations across a Home Assistant restart",
+          "show_sidebar": "Show Light Queue in the sidebar"
         },
         "description": "Changing these options reloads the integration. Pending operations are restored after the reload when persistence is on.",
         "title": "Light and Switch Queue options"

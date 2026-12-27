@@ -1,5 +1,21 @@
 # Changelog
 
+## v0.2.0 — 2026-12-27
+
+- Per-entry enqueue: `entries` list in one call/step, each row with its
+  own entity, turn on/off toggle, and brightness (object-selector rows
+  in the UI). The shared-group fields still work and can be combined;
+  an entity named more than once in a call is queued once, repeats
+  reported as `skipped_duplicates`.
+- Test mode: **Test mode (pause processing)** switch on the device
+  (plus `pause_queue` / `resume_queue` services) holds entries in the
+  queue without processing them; resume to run them in order. Paused
+  state persists across restarts.
+- **Light Queue** sidebar panel (and `custom:light-and-switch-queue-card`
+  Lovelace card) showing the queue in execution order with
+  Refresh / Pause / Resume / Clear buttons, auto-refreshing every
+  2 seconds. Sidebar visibility is a Configure option (default on).
+
 ## v0.1.0 — 2026-12-27
 
 First release.

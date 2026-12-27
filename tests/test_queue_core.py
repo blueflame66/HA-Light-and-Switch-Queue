@@ -212,6 +212,84 @@ class QueueBehaviourTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(restored, 1)
         self.assertEqual(core.pending[0].entity_id, "switch.ok")
 
+    async def test_entries_with_per_entity_settings(self) -> None:
+        core = QueueCore()
+        entries, skipped = core.enqueue_specs(
+            [
+                {"entity_id": "light.kitchen", "turn_on": True, "brightness_pct": 60},
+                {"entity_id": "switch.pump", "turn_on": False},
+                {"entity_id": "light.hall", "brightness_pct": 25},
+                {"entity_id": "light.kitchen", "turn_on": False},  # repeat: skipped
+            ]
+        )
+        self.assertEqual(skipped, ["light.kitchen"])
+        executed = []
+
+        async def executor(entry: queue_core.QueueEntry) -> None:
+            executed.append((entry.entity_id, entry.turn_on, entry.brightness_pct))
+
+        await core.drain(executor)
+        self.assertEqual(
+            executed,
+            [
+                ("light.kitchen", True, 60),
+                ("switch.pump", False, None),
+                ("light.hall", True, 25),  # turn_on defaults to True
+            ],
+        )
+
+    async def test_bad_entry_queues_nothing(self) -> None:
+        core = QueueCore()
+        with self.assertRaises(QueueValidationError):
+            core.enqueue_specs(
+                [
+                    {"entity_id": "light.ok"},
+                    {"entity_id": "sensor.nope"},
+                ]
+            )
+        self.assertEqual(core.remaining_count, 0)
+
+    async def test_paused_queue_accumulates_until_resumed(self) -> None:
+        core = QueueCore()
+        core.set_paused(True)
+        core.enqueue(["light.a", "switch.b"])
+        executed = []
+
+        async def executor(entry: queue_core.QueueEntry) -> None:
+            executed.append(entry.entity_id)
+
+        await core.drain(executor)
+        self.assertEqual(executed, [])
+        self.assertEqual(core.remaining_count, 2)
+        self.assertTrue(core.snapshot()["paused"])
+
+        core.set_paused(False)
+        await core.drain(executor)
+        self.assertEqual(executed, ["light.a", "switch.b"])
+        self.assertEqual(core.remaining_count, 0)
+
+    async def test_pause_mid_drain_finishes_active_then_holds(self) -> None:
+        core = QueueCore()
+        core.enqueue(["light.a", "light.b", "light.c"])
+        executed = []
+
+        async def executor(entry: queue_core.QueueEntry) -> None:
+            executed.append(entry.entity_id)
+            core.set_paused(True)
+
+        await core.drain(executor)
+        self.assertEqual(executed, ["light.a"])
+        self.assertEqual(core.pending_count, 2)
+
+    def test_paused_state_survives_storage_round_trip(self) -> None:
+        core = QueueCore()
+        core.set_paused(True)
+        core.enqueue(["light.a"])
+        restored = QueueCore()
+        restored.restore(core.storage_data())
+        self.assertTrue(restored.paused)
+        self.assertEqual(restored.pending_count, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

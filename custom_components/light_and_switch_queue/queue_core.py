@@ -14,6 +14,9 @@ Current processing rules (v0.1.0, to be refined):
     is allowed to finish.
   * The same entity may appear in the queue more than once (e.g. on,
     then later off), but only once per enqueue call.
+  * Test mode (paused): entries accumulate without being processed
+    until processing is resumed.  An entry already executing when
+    pause is switched on is allowed to finish.
 """
 
 from __future__ import annotations
@@ -164,6 +167,7 @@ class QueueCore:
         self.active: QueueEntry | None = None
         self.last_completed: dict[str, Any] | None = None
         self.last_error: dict[str, Any] | None = None
+        self.paused = False
         self._stopped = False
 
     # -- inspection -----------------------------------------------------
@@ -190,6 +194,7 @@ class QueueCore:
             "queue_length": self.remaining_count,
             "pending_count": self.pending_count,
             "processing": self.processing,
+            "paused": self.paused,
             "active": self.active.as_dict() if self.active else None,
             "queue": [entry.as_dict() for entry in self._pending],
             "last_completed": self.last_completed,
@@ -204,10 +209,14 @@ class QueueCore:
         (at-least-once execution).
         """
         entries = ([self.active] if self.active else []) + self._pending
-        return {"entries": [entry.as_dict() for entry in entries]}
+        return {
+            "entries": [entry.as_dict() for entry in entries],
+            "paused": self.paused,
+        }
 
     def restore(self, data: Mapping[str, Any] | None) -> int:
         """Load persisted entries as pending; returns how many."""
+        self.paused = bool((data or {}).get("paused", False))
         restored = 0
         for item in (data or {}).get("entries", []):
             try:
@@ -231,19 +240,61 @@ class QueueCore:
         turn_on: bool = True,
         brightness_pct: Any = None,
     ) -> list[QueueEntry]:
-        """Append one entry per entity; returns the entries added."""
-        brightness = validate_brightness_pct(brightness_pct)
-        entries = [
-            QueueEntry(
-                entity_id=entity_id,
-                turn_on=bool(turn_on),
-                brightness_pct=brightness,
+        """Append one entry per entity, all sharing the same settings."""
+        entries, _skipped = self.enqueue_specs(
+            [
+                {
+                    "entity_id": entity_id,
+                    "turn_on": turn_on,
+                    "brightness_pct": brightness_pct,
+                }
+                for entity_id in entity_ids
+            ]
+        )
+        return entries
+
+    def enqueue_specs(
+        self, specs: Iterable[Mapping[str, Any]]
+    ) -> tuple[list[QueueEntry], list[str]]:
+        """Append entries with per-entry settings.
+
+        Each spec is a mapping with ``entity_id`` and optional
+        ``turn_on`` (default True) and ``brightness_pct``.  An entity
+        may be named only once per call: later repeats are skipped and
+        returned in the second list.  Returns (entries added, skipped
+        duplicate entity ids).
+        """
+        specs = list(specs)
+        if not specs:
+            raise QueueValidationError("No light or switch entities were given")
+        # Validate every entity id up front so a bad call queues nothing.
+        validate_entity_ids([str(spec.get("entity_id", "")) for spec in specs])
+        seen: set[str] = set()
+        entries: list[QueueEntry] = []
+        skipped: list[str] = []
+        for spec in specs:
+            entity_id = str(spec["entity_id"]).strip()
+            if entity_id in seen:
+                skipped.append(entity_id)
+                continue
+            seen.add(entity_id)
+            entries.append(
+                QueueEntry(
+                    entity_id=entity_id,
+                    turn_on=bool(spec.get("turn_on", True)),
+                    brightness_pct=validate_brightness_pct(
+                        spec.get("brightness_pct")
+                    ),
+                )
             )
-            for entity_id in validate_entity_ids(entity_ids)
-        ]
         self._pending.extend(entries)
         self._stopped = False
-        return entries
+        return entries, skipped
+
+    def set_paused(self, paused: bool) -> bool:
+        """Switch test mode on/off; returns the new paused state."""
+        self.paused = bool(paused)
+        return self.paused
 
     def clear(self) -> int:
         """Remove all pending entries; returns how many were removed.
@@ -274,7 +325,7 @@ class QueueCore:
         entry is recorded and dropped; processing continues with the
         next entry after the inter-command delay.
         """
-        while self._pending and not self._stopped:
+        while self._pending and not self._stopped and not self.paused:
             entry = self._pending.pop(0)
             self.active = entry
             if notify:
@@ -296,5 +347,10 @@ class QueueCore:
                 self.active = None
                 if notify:
                     notify()
-            if self._pending and not self._stopped and delay_seconds > 0:
+            if (
+                self._pending
+                and not self._stopped
+                and not self.paused
+                and delay_seconds > 0
+            ):
                 await sleep(delay_seconds)

@@ -67,9 +67,12 @@ class LightSwitchQueueManager:
             restored = self.core.restore(await self._store.async_load())
             if restored:
                 _LOGGER.info(
-                    "Restored %d queued light/switch operation(s)", restored
+                    "Restored %d queued light/switch operation(s)%s",
+                    restored,
+                    " (test mode: paused)" if self.core.paused else "",
                 )
-                self._ensure_worker()
+                if not self.core.paused:
+                    self._ensure_worker()
 
     async def async_unload(self) -> None:
         self.core.stop()
@@ -106,17 +109,34 @@ class LightSwitchQueueManager:
 
     async def async_enqueue(
         self,
-        entity_ids: Iterable[str],
+        entity_ids: Iterable[str] | None = None,
         *,
         turn_on: bool = True,
         brightness_pct: Any = None,
+        entries: Iterable[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
+        """Queue operations, either shared-settings or per-entry.
+
+        ``entity_ids`` share ``turn_on``/``brightness_pct``; ``entries``
+        is a list of per-entity dicts (entity_id, turn_on,
+        brightness_pct).  Both may be given in one call; shared entries
+        queue first.  An entity named more than once in the call is
+        queued once, later repeats are reported as skipped.
+        """
+        specs: list[dict[str, Any]] = [
+            {
+                "entity_id": entity_id,
+                "turn_on": turn_on,
+                "brightness_pct": brightness_pct,
+            }
+            for entity_id in (entity_ids or [])
+        ]
+        specs.extend(dict(entry) for entry in (entries or []))
         try:
-            entries = self.core.enqueue(
-                entity_ids, turn_on=turn_on, brightness_pct=brightness_pct
-            )
+            queued, skipped = self.core.enqueue_specs(specs)
         except QueueValidationError as err:
             raise HomeAssistantError(str(err)) from err
+        entries = queued
         unknown = [
             entry.entity_id
             for entry in entries
@@ -129,9 +149,11 @@ class LightSwitchQueueManager:
                 ", ".join(unknown),
             )
         self._notify()
-        self._ensure_worker()
+        if not self.core.paused:
+            self._ensure_worker()
         return {
             "queued": [entry.as_dict() for entry in entries],
+            "skipped_duplicates": skipped,
             "unknown_entities": unknown,
             **self.core.snapshot(),
         }
@@ -143,6 +165,25 @@ class LightSwitchQueueManager:
         return {"cleared": removed, **self.core.snapshot()}
 
     def get_queue(self) -> dict[str, Any]:
+        return self.core.snapshot()
+
+    async def async_set_paused(self, paused: bool) -> dict[str, Any]:
+        """Test mode: hold entries in the queue without processing.
+
+        Switching pause on lets an entry already executing finish, then
+        holds the rest.  Switching it off resumes processing.  The
+        paused state is persisted with the queue.
+        """
+        self.core.set_paused(paused)
+        _LOGGER.info(
+            "Light and Switch Queue %s",
+            "paused (test mode: entries will accumulate)"
+            if paused
+            else "resumed",
+        )
+        self._notify()
+        if not paused:
+            self._ensure_worker()
         return self.core.snapshot()
 
     async def async_refresh_queue(self) -> dict[str, Any]:
