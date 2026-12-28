@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.3.2 — 2026-12-27
+
+- History **Action** column shows the brightness for lights, e.g.
+  "Turn on (50%)" (the queue view already has a Brightness column).
+
 ## v0.3.1 — 2026-12-27
 
 - **Number of retries** device number (3–7, default 3, persisted).

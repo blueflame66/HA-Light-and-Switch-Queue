@@ -41,9 +41,14 @@ class LightAndSwitchQueuePanel extends HTMLElement {
     if (isNaN(queued)) return entry.age_seconds != null ? entry.age_seconds + "s" : "—";
     return Math.max(0, Math.floor((Date.now() - queued) / 1000)) + "s";
   }
-  _actionLabel(entry) {
+  _actionLabel(entry, includeBrightness = false) {
     if (entry.kind === "refresh" || entry.action === "refresh") return "Refresh Z-Wave values";
-    return entry.action === "turn_on" ? "Turn on" : "Turn off";
+    if (entry.action !== "turn_on") return "Turn off";
+    // History has no Brightness column, so lights show it here.
+    if (includeBrightness && entry.brightness_pct != null) {
+      return "Turn on (" + entry.brightness_pct + "%)";
+    }
+    return "Turn on";
   }
   _when(iso) {
     if (!iso) return "";
@@ -201,7 +206,7 @@ class LightAndSwitchQueuePanel extends HTMLElement {
           table.append(this._row([
             this._when(entry.finished_at),
             this._friendly(entry.entity_id),
-            this._actionLabel(entry),
+            this._actionLabel(entry, true),
             entry.outcome || "",
             String(entry.retry != null ? entry.retry : 0),
             entry.queue_wait_ms != null ? String(entry.queue_wait_ms) : "—",
