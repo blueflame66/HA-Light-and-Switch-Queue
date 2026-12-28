@@ -21,6 +21,7 @@ from .const import (
     CONF_SHOW_SIDEBAR,
     DEFAULT_SHOW_SIDEBAR,
     DOMAIN,
+    SERVICE_CLEAR_HISTORY,
     SERVICE_CLEAR_QUEUE,
     SERVICE_ENQUEUE,
     SERVICE_GET_QUEUE,
@@ -37,6 +38,7 @@ PANEL_MODULE_URL = "/light_and_switch_queue/queue-panel.js"
 
 _SERVICES = (
     SERVICE_ENQUEUE,
+    SERVICE_CLEAR_HISTORY,
     SERVICE_CLEAR_QUEUE,
     SERVICE_GET_QUEUE,
     SERVICE_REFRESH_QUEUE,
@@ -52,6 +54,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     entry.async_on_unload(entry.add_update_listener(_async_reload_entry))
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     _async_register_services(hass)
+    # The card JS registers whether or not the sidebar panel is on,
+    # so the Lovelace card loads on dashboards without the panel
+    # ever having been opened.
+    await _async_register_card_js(hass)
     options = {**entry.data, **entry.options}
     if options.get(CONF_SHOW_SIDEBAR, DEFAULT_SHOW_SIDEBAR):
         await _async_register_panel(hass)
@@ -99,6 +105,9 @@ def _async_register_services(hass: HomeAssistant) -> None:
     async def _clear_queue(call: ServiceCall) -> dict:
         return await _manager(hass).async_clear_queue()
 
+    async def _clear_history(call: ServiceCall) -> dict:
+        return await _manager(hass).async_clear_history()
+
     async def _get_queue(call: ServiceCall) -> dict:
         return _manager(hass).get_queue()
 
@@ -142,6 +151,7 @@ def _async_register_services(hass: HomeAssistant) -> None:
     )
     for service, handler in (
         (SERVICE_CLEAR_QUEUE, _clear_queue),
+        (SERVICE_CLEAR_HISTORY, _clear_history),
         (SERVICE_GET_QUEUE, _get_queue),
         (SERVICE_REFRESH_QUEUE, _refresh_queue),
         (SERVICE_PAUSE_QUEUE, _pause_queue),
@@ -156,9 +166,13 @@ def _async_register_services(hass: HomeAssistant) -> None:
         )
 
 
-async def _async_register_panel(hass: HomeAssistant) -> None:
-    """Sidebar panel (and Lovelace card) for viewing the queue."""
-    from homeassistant.components import panel_custom
+async def _async_register_card_js(hass: HomeAssistant) -> None:
+    """Serve queue-panel.js and load it on every frontend page.
+
+    This registers the Lovelace card element independent of the
+    sidebar panel, which is optional.
+    """
+    from homeassistant.components import frontend
     from homeassistant.components.http import StaticPathConfig
 
     static_key = f"{DOMAIN}_static_registered"
@@ -168,6 +182,13 @@ async def _async_register_panel(hass: HomeAssistant) -> None:
             [StaticPathConfig(PANEL_MODULE_URL, panel_js, False)]
         )
         hass.data[static_key] = True
+    frontend.add_extra_js_url(hass, PANEL_MODULE_URL)
+
+
+async def _async_register_panel(hass: HomeAssistant) -> None:
+    """Sidebar panel for viewing the queue."""
+    from homeassistant.components import panel_custom
+
     await panel_custom.async_register_panel(
         hass,
         frontend_url_path=PANEL_URL_PATH,

@@ -1,5 +1,28 @@
 # Changelog
 
+## v0.3.3 — 2026-12-28
+
+- **Clear history** button in the Light Queue panel/card History
+  section, plus a `light_and_switch_queue.clear_history` service.
+- Clear now fully clears: an entry executing when Clear is pressed
+  is no longer requeued as a retry if it then times out.
+- A command interrupted by a reload/restart is put back at the
+  front of the queue and saved, so it runs again instead of being
+  lost.
+- Restored entries wait until Home Assistant has fully started
+  before processing, so devices that have not loaded yet are not
+  dropped as nonexistent.
+- Service calls have a timeout (confirmation timeout + 10 s,
+  minimum 15 s; the Z-Wave refresh call likewise), so a hung call
+  cannot stall the queue. A call that raises or times out retries
+  like a confirmation timeout, bounded by Number of retries.
+- The Z-Wave refresh answer must be an update of the entity's
+  primary value; other node updates (power meter reports, say) no
+  longer count.
+- The Lovelace card JavaScript registers independent of the
+  sidebar panel, so the card loads on dashboards even if the panel
+  is turned off or was never opened.
+
 ## v0.3.2 — 2026-12-27
 
 - History **Action** column shows the brightness for lights, e.g.

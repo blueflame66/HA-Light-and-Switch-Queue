@@ -82,7 +82,7 @@ class LightAndSwitchQueuePanel extends HTMLElement {
         <span id="summary" class="muted"></span>
       </div>
       <div class="card"><div id="queue"></div></div>
-      <div class="card"><h3>History</h3><div id="history"></div></div>
+      <div class="card"><h3>History</h3><button id="clear-history" class="danger">Clear history</button><div id="history"></div></div>
       <div class="card"><div id="last" class="muted"></div></div>
     </div>`;
     this.querySelector("#refresh").onclick = async () => {
@@ -97,6 +97,11 @@ class LightAndSwitchQueuePanel extends HTMLElement {
     this.querySelector("#clear").onclick = async () => {
       if (!confirm("Remove every pending entry from the queue?")) return;
       this._data = await this._call("clear_queue", {});
+      this._draw();
+    };
+    this.querySelector("#clear-history").onclick = async () => {
+      if (!confirm("Clear the queue history?")) return;
+      this._data = await this._call("clear_history", {});
       this._draw();
     };
   }

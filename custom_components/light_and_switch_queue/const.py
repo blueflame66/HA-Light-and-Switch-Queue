@@ -14,6 +14,7 @@ ALLOWED_DOMAINS = ("light", "switch")
 
 SERVICE_ENQUEUE = "enqueue"
 SERVICE_CLEAR_QUEUE = "clear_queue"
+SERVICE_CLEAR_HISTORY = "clear_history"
 SERVICE_GET_QUEUE = "get_queue"
 SERVICE_REFRESH_QUEUE = "refresh_queue"
 SERVICE_PAUSE_QUEUE = "pause_queue"

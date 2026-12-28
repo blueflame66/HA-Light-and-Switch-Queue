@@ -75,10 +75,11 @@ queue in execution order (entity, action, brightness, queued time,
 and **age in seconds**), the entry executing now, a **History** table
 of recent completed / failed / skipped entries (with **queue wait**
 and run time in milliseconds), and Refresh /
-Pause (test mode) / Resume / Clear queue buttons. It refreshes itself
+Pause (test mode) / Resume / Clear queue buttons, and a
+**Clear history** button in the History section. It refreshes itself
 every second. The same view is available as a Lovelace card,
 `type: custom:light-and-switch-queue-card`. The sidebar panel can be
-turned off under Configure.
+turned off under Configure; the card works either way.
 
 The integration also creates one device, **Light and Switch Queue**,
 with:
@@ -112,8 +113,9 @@ with:
 Matching services: `light_and_switch_queue.clear_queue`,
 `light_and_switch_queue.get_queue` (returns the queue as response
 data), `light_and_switch_queue.refresh_queue`,
-`light_and_switch_queue.pause_queue`, and
-`light_and_switch_queue.resume_queue`.
+`light_and_switch_queue.pause_queue`,
+`light_and_switch_queue.resume_queue`, and
+`light_and_switch_queue.clear_history`.
 
 ## Processing rules
 
@@ -126,9 +128,11 @@ data), `light_and_switch_queue.refresh_queue`,
   listens for the node's *value updated* event, calls
   `zwave_js.refresh_value`, then checks up to 25 times, with the
   device's **Z-Wave refresh poll delay** (default 200 ms) between
-  checks, for the device to answer: the node's *value updated* event
-  (fires even when the value is unchanged — entity timestamps do
-  not move in that case), or an entity timestamp change. If the device never answers, the refresh step
+  checks, for the device to answer: a *value updated* event for
+  the entity's primary value (fires even when the value is
+  unchanged — entity timestamps do not move in that case; other
+  node updates such as power reports do not count), or an entity
+  timestamp change. If the device never answers, the refresh step
   fails (shown in History) and that entity is blocked: its action
   entry and every later entry for the same entity are skipped (also
   shown in History) until the queue is completely drained, at which
@@ -147,7 +151,10 @@ data), `light_and_switch_queue.refresh_queue`,
   **retry**; once the **Number of retries** is used up, the entry
   is marked failed, with the desired state, the timeout, and the
   last seen state. The queue view's **Retry** column starts at 0
-  for the initial attempt.
+  for the initial attempt. A service call that raises or does not
+  return within the confirmation timeout plus 10 seconds (minimum
+  15) retries the same way. Clearing the queue while an entry runs
+  suppresses its retry.
 - An entry is removed from the queue after it executes.
 - If an entry fails (for example the entity no longer exists), the
   failure is recorded in History and the sensor's `last_error`
@@ -155,8 +162,9 @@ data), `light_and_switch_queue.refresh_queue`,
   entity cannot wedge the queue. History (last 50 outcomes) persists
   across restarts.
 - Pending entries are persisted (unless turned off in Configure) and
-  resume after a Home Assistant restart. Execution is at-least-once:
-  an operation interrupted mid-flight by a restart runs again.
+  resume after a Home Assistant restart, once HA has fully started.
+  Execution is at-least-once: an operation interrupted mid-flight
+  by a restart or reload is put back at the front and runs again.
 - Only the `light` and `switch` domains are accepted; anything else is
   rejected at enqueue time.
 

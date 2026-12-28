@@ -317,6 +317,7 @@ class QueueCore:
         self.confirm_timeout_ms = DEFAULT_CONFIRM_TIMEOUT_MS
         self.max_retries = DEFAULT_MAX_RETRIES
         self._stopped = False
+        self._clear_generation = 0
 
     # -- inspection -----------------------------------------------------
 
@@ -417,6 +418,7 @@ class QueueCore:
                 )
             except (KeyError, TypeError, ValueError):
                 continue
+            entry.started_at = None  # it has not started in this run
             self._pending.append(entry)
             restored += 1
         return restored
@@ -489,6 +491,7 @@ class QueueCore:
             )
         self._pending.extend(entries)
         self._stopped = False
+        self._clear_generation = 0
         return entries, skipped
 
     def set_refresh_poll_ms(self, value: Any) -> int:
@@ -532,14 +535,37 @@ class QueueCore:
     def clear(self) -> int:
         """Remove all pending entries; returns how many were removed.
 
-        The entry currently executing, if any, is not interrupted.
+        The entry currently executing, if any, is not interrupted,
+        but it will not be requeued as a retry if it then times out:
+        clearing means clear.
         """
         removed = len(self._pending)
         self._pending.clear()
+        self._clear_generation += 1
         if self.active is None:
             # Queue is complete; refresh-failure blocks end with it.
             self.blocked_entities.clear()
         return removed
+
+    def clear_history(self) -> int:
+        """Empty the history; returns how many records were removed."""
+        removed = len(self.history)
+        self.history.clear()
+        self.last_completed = None
+        self.last_error = None
+        return removed
+
+    def restore_interrupted(self, entry: QueueEntry | None) -> bool:
+        """Put an interrupted active entry back at the front.
+
+        Used on unload/reload so a command cancelled mid-execution is
+        saved and runs again, instead of being lost.
+        """
+        if entry is None or entry in self._pending:
+            return False
+        entry.started_at = None
+        self._pending.insert(0, entry)
+        return True
 
     def stop(self) -> None:
         """Ask the drain loop to exit after the current entry."""
@@ -599,6 +625,7 @@ class QueueCore:
                 continue
             self.active = entry
             entry.started_at = _now_iso()
+            clear_generation = self._clear_generation
             if notify:
                 notify()
             skipped = False
@@ -608,7 +635,19 @@ class QueueCore:
                 skipped = True
                 self._record_history(entry, "skipped", reason=str(err))
             except ConfirmationTimeout as err:
-                if entry.retry < self.max_retries:
+                if clear_generation != self._clear_generation:
+                    self.last_error = self._record_history(
+                        entry,
+                        "failed",
+                        error=(
+                            f"{err}; queue was cleared while it ran, "
+                            "not requeued"
+                        ),
+                    )
+                    self.last_error["failed_at"] = self.last_error[
+                        "finished_at"
+                    ]
+                elif entry.retry < self.max_retries:
                     # Recreate the action at the end of the queue with
                     # the retry count incremented.  No refresh entry:
                     # it already passed for this entity.

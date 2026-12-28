@@ -92,6 +92,13 @@ clear_queue:
     Remove every pending entry from the queue. An entry that is already
     executing is allowed to finish.
 
+clear_history:
+  name: Clear history
+  description: >
+    Empty the queue history shown in the Light Queue panel and card,
+    and forget the last completed and last error entries. The queue
+    itself is not touched.
+
 get_queue:
   name: Get queue
   description: >-

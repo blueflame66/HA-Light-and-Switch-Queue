@@ -548,6 +548,58 @@ class QueueBehaviourTests(unittest.IsolatedAsyncioTestCase):
             queue_core.QueueEntry.from_dict(entry.as_dict()).retry, 2
         )
 
+    async def test_clear_suppresses_retry_requeue(self) -> None:
+        core = QueueCore()
+        core.enqueue(["light.a", "light.b"])
+
+        async def executor(entry):
+            core.clear()  # user clears while light.a is running
+            raise queue_core.ConfirmationTimeout("did not reach on")
+
+        await core.drain(executor)
+        self.assertEqual(core.pending_count, 0)
+        self.assertEqual(len(core.history), 1)
+        self.assertEqual(core.history[0]["outcome"], "failed")
+        self.assertIn("queue was cleared", core.history[0]["error"])
+
+    def test_clear_history(self) -> None:
+        core = QueueCore()
+        core.history = [{"entity_id": "light.a"}, {"entity_id": "light.b"}]
+        core.last_completed = {"entity_id": "light.a"}
+        core.last_error = {"entity_id": "light.b"}
+        self.assertEqual(core.clear_history(), 2)
+        self.assertEqual(core.history, [])
+        self.assertIsNone(core.last_completed)
+        self.assertIsNone(core.last_error)
+
+    def test_interrupted_active_entry_restored(self) -> None:
+        core = QueueCore()
+        core.enqueue(["light.a", "light.b"])
+        active = core._pending.pop(0)
+        core.active = active
+        # Storage includes the active entry first.
+        data = core.storage_data()
+        self.assertEqual(
+            [e["entity_id"] for e in data["entries"]],
+            ["light.a", "light.b"],
+        )
+        # Unload path: cancelled worker clears active; restore it.
+        core.active = None
+        self.assertTrue(core.restore_interrupted(active))
+        self.assertEqual(
+            [e.entity_id for e in core.pending], ["light.a", "light.b"]
+        )
+        self.assertFalse(core.restore_interrupted(active))
+        restored = QueueCore()
+        restored.restore(data)
+        self.assertEqual(
+            [e.entity_id for e in restored.pending],
+            ["light.a", "light.b"],
+        )
+        self.assertTrue(
+            all(e.started_at is None for e in restored.pending)
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

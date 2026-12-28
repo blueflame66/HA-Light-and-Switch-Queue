@@ -13,6 +13,7 @@ from collections.abc import Callable, Iterable
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import EVENT_HOMEASSISTANT_STARTED
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
@@ -55,6 +56,8 @@ class LightSwitchQueueManager:
         )
         self._listeners: set[Callable[[], None]] = set()
         self._worker: asyncio.Task[None] | None = None
+        self._started = False
+        self._unsub_started: Callable[[], None] | None = None
 
     @property
     def delay_seconds(self) -> float:
@@ -88,11 +91,31 @@ class LightSwitchQueueManager:
                 restored,
                 " (test mode: paused)" if self.core.paused else "",
             )
+        # Restored entries must not run before devices have loaded:
+        # an entity that does not exist yet would be dropped.  Wait
+        # for HA to finish starting (immediately true on reload).
+        self._started = bool(getattr(self.hass, "is_running", True))
+        if self._started:
             if not self.core.paused:
                 self._ensure_worker()
+        else:
+            self._unsub_started = self.hass.bus.async_listen_once(
+                EVENT_HOMEASSISTANT_STARTED, self._async_ha_started
+            )
+
+    @callback
+    def _async_ha_started(self, _event: Any) -> None:
+        self._started = True
+        self._unsub_started = None
+        if not self.core.paused:
+            self._ensure_worker()
 
     async def async_unload(self) -> None:
+        if self._unsub_started is not None:
+            self._unsub_started()
+            self._unsub_started = None
         self.core.stop()
+        interrupted = self.core.active
         if self._worker is not None and not self._worker.done():
             self._worker.cancel()
             try:
@@ -100,6 +123,15 @@ class LightSwitchQueueManager:
             except asyncio.CancelledError:
                 pass
         self._worker = None
+        # A command cancelled mid-execution goes back to the front so
+        # it is saved and runs again after reload/restart, instead of
+        # being removed from what gets saved.
+        if self.core.restore_interrupted(interrupted):
+            _LOGGER.info(
+                "Interrupted %s for %s requeued for after reload",
+                interrupted.action,
+                interrupted.entity_id,
+            )
         await self._store.async_save(self._save_data())
 
     # -- listeners ------------------------------------------------------
@@ -182,6 +214,12 @@ class LightSwitchQueueManager:
         self._notify()
         return {"cleared": removed, **self.core.snapshot()}
 
+    async def async_clear_history(self) -> dict[str, Any]:
+        removed = self.core.clear_history()
+        _LOGGER.info("Cleared %d history record(s)", removed)
+        self._notify()
+        return {"cleared_history": removed, **self.core.snapshot()}
+
     def get_queue(self) -> dict[str, Any]:
         return self.core.snapshot()
 
@@ -236,6 +274,8 @@ class LightSwitchQueueManager:
 
     @callback
     def _ensure_worker(self) -> None:
+        if not self._started:
+            return  # _async_ha_started starts it once HA is up
         if self._worker is None or self._worker.done():
             self._worker = self.hass.async_create_task(
                 self.core.drain(
@@ -273,9 +313,24 @@ class LightSwitchQueueManager:
         _LOGGER.debug(
             "Executing queued %s.%s for %s", entry.domain, entry.action, data
         )
-        await self.hass.services.async_call(
-            entry.domain, entry.action, data, blocking=True
-        )
+        timeout = max(15.0, self.core.confirm_timeout_ms / 1000 + 10.0)
+        try:
+            async with asyncio.timeout(timeout):
+                await self.hass.services.async_call(
+                    entry.domain, entry.action, data, blocking=True
+                )
+        except TimeoutError as err:
+            raise ConfirmationTimeout(
+                f"{entry.domain}.{entry.action} for {entry.entity_id} "
+                f"did not return within {timeout:.0f} s"
+            ) from err
+        except Exception as err:
+            # A failed call retries like a confirmation timeout
+            # (bounded by Number of retries) instead of dropping.
+            raise ConfirmationTimeout(
+                f"{entry.domain}.{entry.action} for {entry.entity_id} "
+                f"failed: {err}"
+            ) from err
         return await self._async_confirm_desired_state(entry, desired)
 
     async def _async_confirm_desired_state(
@@ -313,6 +368,71 @@ class LightSwitchQueueManager:
             await asyncio.sleep(
                 min(0.1, max(0.0, (timeout_ms - elapsed_ms) / 1000))
             )
+
+    def _zwave_value_id(self, entity_id: str) -> str | None:
+        """The entity's primary Z-Wave value ID, or None."""
+        try:
+            from homeassistant.components.zwave_js.helpers import (
+                get_value_id_from_unique_id,
+            )
+
+            registry_entry = er.async_get(self.hass).async_get(entity_id)
+            if registry_entry is None:
+                return None
+            return get_value_id_from_unique_id(registry_entry.unique_id)
+        except Exception as err:  # noqa: BLE001 - deliberate fallback
+            _LOGGER.debug(
+                "No Z-Wave value ID for %s (%s)", entity_id, err
+            )
+            return None
+
+    @staticmethod
+    def _value_matches(event: Any, target_value_id: str | None) -> bool:
+        """True if a value-updated event is for the refreshed value.
+
+        Any update from the node (a power meter report, say) used to
+        count as the device answering; now the event's value must be
+        the entity's primary value.  If the target is unknown, fall
+        back to accepting any update rather than failing refreshes.
+        """
+        if not target_value_id:
+            return True
+        value = event.get("value") if isinstance(event, dict) else None
+        if value is None:
+            return False
+        candidates: list[str] = []
+        for attr in ("value_id", "id"):
+            candidate = getattr(value, attr, None)
+            if candidate:
+                candidates.append(str(candidate))
+        if isinstance(value, dict):
+            for key in ("value_id", "id"):
+                if value.get(key):
+                    candidates.append(str(value[key]))
+            command_class = value.get("commandClass", value.get("command_class"))
+            endpoint = value.get("endpoint", 0)
+            prop = value.get("property", value.get("property_"))
+            prop_key = value.get("propertyKey", value.get("property_key"))
+        else:
+            command_class = getattr(value, "command_class", None)
+            endpoint = getattr(value, "endpoint", 0)
+            prop = getattr(value, "property_", getattr(value, "property", None))
+            prop_key = getattr(value, "property_key", None)
+        if command_class is not None and prop is not None:
+            built = f"{command_class}-{endpoint}-{prop}"
+            if prop_key is not None:
+                built += f"-{prop_key}"
+            candidates.append(built)
+            # Target IDs can carry extra suffixes; command class,
+            # endpoint and property identify the primary value.
+            target_parts = str(target_value_id).split("-")
+            if len(target_parts) >= 3 and target_parts[:3] == [
+                str(command_class),
+                str(endpoint),
+                str(prop),
+            ]:
+                return True
+        return str(target_value_id) in candidates
 
     def _zwave_node(self, entity_id: str) -> Any | None:
         """The zwave_js node for an entity, or None if unavailable.
@@ -360,10 +480,14 @@ class LightSwitchQueueManager:
         answered = asyncio.Event()
         unsubscribe = None
         node = self._zwave_node(entry.entity_id)
+        target_value_id = self._zwave_value_id(entry.entity_id)
         if node is not None:
             try:
                 unsubscribe = node.on(
-                    "value updated", lambda _event: answered.set()
+                    "value updated",
+                    lambda event: answered.set()
+                    if self._value_matches(event, target_value_id)
+                    else None,
                 )
             except Exception as err:  # noqa: BLE001 - deliberate fallback
                 _LOGGER.debug(
@@ -380,12 +504,22 @@ class LightSwitchQueueManager:
             "on" if unsubscribe is not None else "off",
         )
         try:
-            await self.hass.services.async_call(
-                ZWAVE_PLATFORM,
-                "refresh_value",
-                {"entity_id": entry.entity_id},
-                blocking=True,
+            refresh_timeout = (
+                REFRESH_ATTEMPTS * self.core.refresh_poll_ms / 1000 + 15.0
             )
+            try:
+                async with asyncio.timeout(refresh_timeout):
+                    await self.hass.services.async_call(
+                        ZWAVE_PLATFORM,
+                        "refresh_value",
+                        {"entity_id": entry.entity_id},
+                        blocking=True,
+                    )
+            except TimeoutError as err:
+                raise HomeAssistantError(
+                    f"Z-Wave refresh call for {entry.entity_id} did "
+                    f"not return within {refresh_timeout:.0f} s"
+                ) from err
             for attempt in range(1, REFRESH_ATTEMPTS + 1):
                 if answered.is_set():
                     return {
