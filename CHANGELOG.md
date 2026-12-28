@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.3.4 — 2026-12-28
+
+- Cache-bust the panel/card JavaScript URL with the version, so
+  browsers stop serving the previous release's cached file (which
+  hid the v0.3.3 Clear history button).
+
 ## v0.3.3 — 2026-12-28
 
 - **Clear history** button in the Light Queue panel/card History

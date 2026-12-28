@@ -239,7 +239,7 @@ async def main():
 
     # card JS registers without the panel
     await pkg._async_register_card_js(hass)
-    assert registered["extra_js"] == pkg.PANEL_MODULE_URL
+    assert registered["extra_js"] == pkg.PANEL_MODULE_URL_VERSIONED
 
     # startup gate: nothing runs until HA started
     hass2, entry2 = FakeHass(), FakeEntry()

@@ -35,6 +35,10 @@ PLATFORMS = [Platform.SENSOR, Platform.BUTTON, Platform.SWITCH, Platform.NUMBER]
 
 PANEL_URL_PATH = "light-and-switch-queue"
 PANEL_MODULE_URL = "/light_and_switch_queue/queue-panel.js"
+# Cache-bust the panel/card JS on every release: browsers otherwise
+# keep serving the previous version's file from cache (the Clear
+# history button in v0.3.3 was invisible for exactly this reason).
+PANEL_MODULE_URL_VERSIONED = f"{PANEL_MODULE_URL}?v=0.3.4"
 
 _SERVICES = (
     SERVICE_ENQUEUE,
@@ -182,7 +186,7 @@ async def _async_register_card_js(hass: HomeAssistant) -> None:
             [StaticPathConfig(PANEL_MODULE_URL, panel_js, False)]
         )
         hass.data[static_key] = True
-    frontend.add_extra_js_url(hass, PANEL_MODULE_URL)
+    frontend.add_extra_js_url(hass, PANEL_MODULE_URL_VERSIONED)
 
 
 async def _async_register_panel(hass: HomeAssistant) -> None:
@@ -195,7 +199,7 @@ async def _async_register_panel(hass: HomeAssistant) -> None:
         webcomponent_name="light-and-switch-queue-panel",
         sidebar_title="Light Queue",
         sidebar_icon="mdi:format-list-numbered",
-        module_url=PANEL_MODULE_URL,
+        module_url=PANEL_MODULE_URL_VERSIONED,
         embed_iframe=False,
         require_admin=True,
     )
