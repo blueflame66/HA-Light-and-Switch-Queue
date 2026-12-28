@@ -150,7 +150,7 @@ class LightAndSwitchQueuePanel extends HTMLElement {
     } else {
       const table = document.createElement("table");
       const head = document.createElement("tr");
-      for (const text of ["#", "Entity", "Action", "Brightness", "Queued", "Age"]) {
+      for (const text of ["#", "Entity", "Action", "Brightness", "Retry", "Queued", "Age"]) {
         const th = document.createElement("th");
         th.textContent = text;
         head.append(th);
@@ -160,6 +160,7 @@ class LightAndSwitchQueuePanel extends HTMLElement {
         this._friendly(entry.entity_id),
         this._actionLabel(entry),
         entry.brightness_pct != null ? entry.brightness_pct + "%" : "—",
+        String(entry.retry != null ? entry.retry : 0),
         this._when(entry.queued_at),
         this._age(entry),
       ];
@@ -190,7 +191,7 @@ class LightAndSwitchQueuePanel extends HTMLElement {
       } else {
         const table = document.createElement("table");
         const head = document.createElement("tr");
-        for (const text of ["Finished", "Entity", "Action", "Outcome", "Queue wait (ms)", "Run (ms)", "Detail"]) {
+        for (const text of ["Finished", "Entity", "Action", "Outcome", "Retry", "Queue wait (ms)", "Run (ms)", "Detail"]) {
           const th = document.createElement("th");
           th.textContent = text;
           head.append(th);
@@ -202,6 +203,7 @@ class LightAndSwitchQueuePanel extends HTMLElement {
             this._friendly(entry.entity_id),
             this._actionLabel(entry),
             entry.outcome || "",
+            String(entry.retry != null ? entry.retry : 0),
             entry.queue_wait_ms != null ? String(entry.queue_wait_ms) : "—",
             entry.run_ms != null ? String(entry.run_ms) : "—",
             entry.error || entry.reason || entry.detail || "",

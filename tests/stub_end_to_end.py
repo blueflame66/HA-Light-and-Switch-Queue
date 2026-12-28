@@ -1,0 +1,204 @@
+"""Stubbed-HA end-to-end run (not part of the unit suite).
+
+Run: python3 tests/stub_end_to_end.py
+"""
+import asyncio, datetime, enum, pathlib, sys, types
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "custom_components"))
+
+def mod(name, **attrs):
+    m = types.ModuleType(name)
+    for k, v in attrs.items(): setattr(m, k, v)
+    sys.modules[name] = m
+    return m
+
+class Dummy:
+    def __init__(self, *a, **k): pass
+    def __init_subclass__(cls, **k): pass
+
+mod("voluptuous", Schema=Dummy, Required=lambda *a, **k: a[0], Optional=lambda *a, **k: a[0],
+    All=lambda *a, **k: a, Coerce=lambda *a, **k: a, Range=Dummy)
+
+class Platform(enum.Enum): SENSOR="sensor"; BUTTON="button"; SWITCH="switch"; NUMBER="number"
+class SupportsResponse(enum.Enum): OPTIONAL="optional"; ONLY="only"; NONE="none"
+class SensorStateClass(enum.Enum): MEASUREMENT="measurement"
+class EntityCategory(enum.Enum): CONFIG="config"
+class UnitOfTime(enum.Enum): MILLISECONDS="ms"
+def callback(fn): return fn
+
+mod("homeassistant")
+mod("homeassistant.config_entries", ConfigEntry=Dummy, ConfigFlow=Dummy, OptionsFlow=Dummy)
+mod("homeassistant.const", Platform=Platform, EntityCategory=EntityCategory, UnitOfTime=UnitOfTime)
+mod("homeassistant.core", HomeAssistant=Dummy, ServiceCall=Dummy, SupportsResponse=SupportsResponse, callback=callback)
+mod("homeassistant.exceptions", HomeAssistantError=type("HomeAssistantError", (Exception,), {}))
+mod("homeassistant.helpers")
+mod("homeassistant.helpers.config_validation", entity_ids=lambda v: v, entity_id=lambda v: v,
+    boolean=bool, ensure_list=lambda v: v if isinstance(v, list) else [v])
+class Store:
+    def __init__(self, *a): self.data=None
+    async def async_load(self): return self.data
+    async def async_save(self, data): self.data=data
+    def async_delay_save(self, fn, delay): self.data=fn()
+mod("homeassistant.helpers.storage", Store=Store)
+class FakeRegistryEntry:
+    def __init__(self, platform): self.platform = platform
+class FakeRegistry:
+    def async_get(self, entity_id):
+        return FakeRegistryEntry("zwave_js" if entity_id == "switch.garage" else "demo")
+mod("homeassistant.helpers.entity_registry", async_get=lambda hass: FakeRegistry())
+class NumberSelectorMode(enum.Enum): BOX="box"; SLIDER="slider"
+mod("homeassistant.helpers.selector", NumberSelector=Dummy, NumberSelectorConfig=Dummy,
+    NumberSelectorMode=NumberSelectorMode, BooleanSelector=Dummy, EntitySelector=Dummy, EntitySelectorConfig=Dummy)
+mod("homeassistant.helpers.device_registry", DeviceInfo=lambda **k: k)
+class Entity:
+    def async_on_remove(self, fn): pass
+    def async_write_ha_state(self): pass
+mod("homeassistant.helpers.entity", Entity=Entity)
+mod("homeassistant.helpers.entity_platform", AddEntitiesCallback=object)
+mod("homeassistant.components")
+mod("homeassistant.components.sensor", SensorEntity=Entity, SensorStateClass=SensorStateClass)
+mod("homeassistant.components.button", ButtonEntity=Entity)
+mod("homeassistant.components.switch", SwitchEntity=Entity)
+class NumberMode(enum.Enum): BOX="box"; SLIDER="slider"
+mod("homeassistant.components.number", NumberEntity=Entity, NumberMode=NumberMode)
+registered = {}
+class FakeHttp:
+    async def async_register_static_paths(self, paths): registered["static"] = paths
+async def fake_register_panel(hass, **kw): registered["panel"] = kw
+mod("homeassistant.components.frontend", async_remove_panel=lambda hass, path: registered.setdefault("removed", path))
+mod("homeassistant.components.panel_custom", async_register_panel=fake_register_panel)
+mod("homeassistant.components.http", StaticPathConfig=lambda url, path, cache: (url, path, cache))
+class FakeNode:
+    def __init__(self): self.listeners = []
+    def on(self, event, cb):
+        self.listeners.append(cb)
+        return lambda: self.listeners.remove(cb)
+    def fire(self):
+        for cb in list(self.listeners): cb({"value": object()})
+FAKE_NODE = FakeNode()
+mod("homeassistant.components.zwave_js")
+mod("homeassistant.components.zwave_js.helpers",
+    async_get_node_from_entity_id=lambda hass, eid: FAKE_NODE)
+
+import light_and_switch_queue as pkg
+from light_and_switch_queue import button, config_flow, number, sensor, switch
+from light_and_switch_queue.manager import LightSwitchQueueManager
+
+class FakeState:
+    def __init__(self, attrs, state="off"):
+        self.attributes = attrs
+        self.state = state
+        self.last_updated = datetime.datetime(2026, 1, 1, tzinfo=datetime.timezone.utc)
+        self.last_reported = self.last_updated
+class FakeStates:
+    def __init__(self): self._s = {
+        "light.kitchen": FakeState({"supported_color_modes": ["brightness"]}),
+        "switch.pump": FakeState({}),
+        "light.porch": FakeState({"supported_color_modes": ["onoff"]}),
+        "switch.garage": FakeState({}, state="on")}
+    def get(self, eid): return self._s.get(eid)
+class FakeServices:
+    def __init__(self, hass):
+        self.calls = []; self.hass = hass
+        self.refresh_works = True; self.apply_state = True
+    async def async_call(self, domain, service, data, blocking=False):
+        self.calls.append((domain, service, dict(data), blocking))
+        if domain == "zwave_js" and service == "refresh_value" and self.refresh_works:
+            FAKE_NODE.fire()
+        if service in ("turn_on", "turn_off") and self.apply_state:
+            st = self.hass.states.get(data["entity_id"])
+            if st is not None:
+                st.state = "on" if service == "turn_on" else "off"
+                if "brightness_pct" in data:
+                    st.attributes["brightness"] = round(data["brightness_pct"] * 255 / 100)
+class FakeHass:
+    def __init__(self):
+        self.states = FakeStates(); self.services = FakeServices(self)
+        self.data = {}; self.http = FakeHttp()
+    def async_create_task(self, coro, name=None): return asyncio.create_task(coro)
+class FakeEntry:
+    entry_id = "test123"; data = {"delay_seconds": 0, "persist_queue": True}; options = {}
+
+async def main():
+    hass, entry = FakeHass(), FakeEntry()
+    mgr = LightSwitchQueueManager(hass, entry)
+    await mgr.async_setup()
+
+    result = await mgr.async_enqueue(
+        ["light.kitchen", "switch.pump", "light.kitchen", "light.porch"],
+        turn_on=True, brightness_pct=60)
+    assert [q["entity_id"] for q in result["queued"]] == ["light.kitchen", "switch.pump", "light.porch"]
+    assert result["queued"][1]["brightness_pct"] is None  # switch ignores brightness
+    assert result["queued"][0]["retry"] == 0
+    await mgr._worker
+    assert hass.services.calls == [
+        ("light", "turn_on", {"entity_id": "light.kitchen", "brightness_pct": 60}, True),
+        ("switch", "turn_on", {"entity_id": "switch.pump"}, True),
+        ("light", "turn_on", {"entity_id": "light.porch"}, True)], hass.services.calls
+
+    # test-mode pause holds per-entry queue
+    sw = switch.PauseProcessingSwitch(mgr, entry)
+    await sw.async_turn_on()
+    r = await mgr.async_enqueue(entries=[
+        {"entity_id": "light.kitchen", "turn_on": True, "brightness_pct": 30},
+        {"entity_id": "switch.pump", "turn_on": False},
+        {"entity_id": "light.kitchen", "turn_on": False}])
+    assert r["skipped_duplicates"] == ["light.kitchen"] and r["paused"] is True
+    await asyncio.sleep(0.05)
+    assert len(hass.services.calls) == 3
+    await sw.async_turn_off()
+    await mgr._worker
+
+    await pkg._async_register_panel(hass)
+    assert registered["panel"]["sidebar_title"] == "Light Queue"
+
+    # Z-Wave refresh success via value-updated event
+    r = await mgr.async_enqueue(entries=[{"entity_id": "switch.garage", "turn_on": False}])
+    assert [(q["kind"], q["action"]) for q in r["queued"]] == [("refresh", "refresh"), ("action", "turn_off")]
+    await mgr._worker
+    assert "device answered" in mgr.core.history[-2]["detail"]
+    assert FAKE_NODE.listeners == []
+
+    # Z-Wave refresh failure blocks downstream same-entity
+    hass.services.refresh_works = False
+    poll = number.RefreshPollDelayNumber(mgr, entry)
+    assert poll.native_value == 200
+    await poll.async_set_native_value(10)
+    await mgr.async_enqueue(entries=[{"entity_id": "switch.garage", "turn_on": True}])
+    await mgr.async_enqueue(entries=[{"entity_id": "light.kitchen", "turn_on": True, "brightness_pct": 80}])
+    await mgr._worker
+    outcomes = [(h["entity_id"], h["kind"], h["outcome"]) for h in mgr.core.history[-3:]]
+    assert outcomes == [
+        ("switch.garage", "refresh", "failed"),
+        ("switch.garage", "action", "skipped"),
+        ("light.kitchen", "action", "completed")], outcomes
+    assert mgr.core.blocked_entities == set()
+
+    # already at desired state -> skipped, no service call
+    calls_before = len(hass.services.calls)
+    await mgr.async_enqueue(entries=[{"entity_id": "light.kitchen", "turn_on": True, "brightness_pct": 80}])
+    await mgr._worker
+    assert len(hass.services.calls) == calls_before
+    assert mgr.core.history[-1]["outcome"] == "skipped"
+    assert "already at the desired state" in mgr.core.history[-1]["reason"]
+
+    # confirmation timeout -> retry outcome, requeued at end, then failed
+    confirm = number.ConfirmTimeoutNumber(mgr, entry)
+    assert confirm.native_value == 5000
+    await confirm.async_set_native_value(300)
+    retries = number.MaxRetriesNumber(mgr, entry)
+    assert retries.native_value == 3
+    hass.services.apply_state = False
+    await mgr.async_enqueue(entries=[{"entity_id": "light.porch", "turn_on": False}])
+    await mgr._worker
+    hass.services.apply_state = True
+    porch = [h for h in mgr.core.history if h["entity_id"] == "light.porch"][-4:]
+    assert [(h["retry"], h["outcome"]) for h in porch] == [
+        (0, "retry"), (1, "retry"), (2, "retry"), (3, "failed")], porch
+    assert "did not reach the desired state (off) within 300 ms" in porch[-1]["error"]
+    assert "requeued as retry 1 of 3" in porch[0]["error"]
+
+    await mgr.async_unload()
+    print("stub end-to-end OK; service calls:", len(hass.services.calls))
+
+if __name__ == "__main__":
+    asyncio.run(main())

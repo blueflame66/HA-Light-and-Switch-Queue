@@ -499,6 +499,55 @@ class QueueBehaviourTests(unittest.IsolatedAsyncioTestCase):
         restored.restore(core.storage_data())
         self.assertEqual(restored.confirm_timeout_ms, 3000)
 
+    async def test_confirmation_timeout_retries_then_fails(self) -> None:
+        core = QueueCore()
+        core.set_max_retries(3)
+        core.enqueue_specs(
+            [{"entity_id": "light.a", "turn_on": True, "brightness_pct": 40}]
+        )
+        core.enqueue(["light.b"])
+        attempts = []
+
+        async def executor(entry: queue_core.QueueEntry):
+            attempts.append((entry.entity_id, entry.retry))
+            if entry.entity_id == "light.a":
+                raise queue_core.ConfirmationTimeout("did not reach on")
+            return None
+
+        await core.drain(executor)
+        # Retry goes to the end of the queue, so light.b runs between
+        # the first attempt and retry 1.  Initial retry count is 0.
+        self.assertEqual(
+            attempts,
+            [("light.a", 0), ("light.b", 0), ("light.a", 1),
+             ("light.a", 2), ("light.a", 3)],
+        )
+        outcomes = [(h["entity_id"], h["retry"], h["outcome"]) for h in core.history]
+        self.assertEqual(
+            outcomes,
+            [("light.a", 0, "retry"), ("light.b", 0, "completed"),
+             ("light.a", 1, "retry"), ("light.a", 2, "retry"),
+             ("light.a", 3, "failed")],
+        )
+        self.assertIn("requeued as retry 1 of 3", core.history[0]["error"])
+        self.assertIn("no retries left", core.history[-1]["error"])
+        self.assertEqual(core.pending_count, 0)
+
+    def test_max_retries_clamp_and_storage(self) -> None:
+        core = QueueCore()
+        self.assertEqual(core.max_retries, 3)
+        self.assertEqual(core.set_max_retries(1), 3)
+        self.assertEqual(core.set_max_retries(99), 7)
+        self.assertEqual(core.set_max_retries(5), 5)
+        restored = QueueCore()
+        restored.restore(core.storage_data())
+        self.assertEqual(restored.max_retries, 5)
+        entry = queue_core.QueueEntry("light.a", retry=2)
+        self.assertEqual(entry.as_dict()["retry"], 2)
+        self.assertEqual(
+            queue_core.QueueEntry.from_dict(entry.as_dict()).retry, 2
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

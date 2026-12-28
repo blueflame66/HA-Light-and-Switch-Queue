@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.3.1 — 2026-12-27
+
+- **Number of retries** device number (3–7, default 3, persisted).
+  When the state-confirmation watch times out, the action entry is
+  recreated at the end of the queue with its retry count
+  incremented — no new Z-Wave refresh entry, since it already
+  passed — and the timed-out attempt's History outcome is **retry**.
+  When retries run out, the entry is **failed**.
+- Queue view and History gain a **Retry** column; the initial
+  attempt is retry 0.
+
 ## v0.3.0 — 2026-12-27
 
 - Switches ignore requested brightness entirely (dropped at

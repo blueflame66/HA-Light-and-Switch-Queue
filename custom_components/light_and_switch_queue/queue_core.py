@@ -46,6 +46,9 @@ MAX_REFRESH_POLL_MS = 5000
 DEFAULT_CONFIRM_TIMEOUT_MS = 5000
 MIN_CONFIRM_TIMEOUT_MS = 100
 MAX_CONFIRM_TIMEOUT_MS = 60000
+DEFAULT_MAX_RETRIES = 3
+MIN_MAX_RETRIES = 3
+MAX_MAX_RETRIES = 7
 # Brightness match tolerance in percentage points (HA stores 0-255,
 # so a requested percent rarely round-trips exactly).
 BRIGHTNESS_TOLERANCE_PCT = 1
@@ -55,6 +58,15 @@ KIND_REFRESH = "refresh"
 
 class QueueValidationError(ValueError):
     """Raised when an enqueue request is not acceptable."""
+
+
+class ConfirmationTimeout(Exception):
+    """The entity did not reach the desired state in time.
+
+    Drain recreates the action entry at the end of the queue with
+    its retry count incremented (outcome "retry"), until the retry
+    limit is reached, when the entry fails.
+    """
 
 
 class EntrySkipped(Exception):
@@ -96,6 +108,7 @@ class QueueEntry:
     turn_on: bool = True
     brightness_pct: int | None = None
     kind: str = KIND_ACTION
+    retry: int = 0
     entry_id: str = field(default_factory=lambda: uuid.uuid4().hex[:8])
     queued_at: str = field(default_factory=_now_iso)
     started_at: str | None = None
@@ -147,6 +160,7 @@ class QueueEntry:
             started_at=(
                 str(data["started_at"]) if data.get("started_at") else None
             ),
+            retry=max(0, int(data.get("retry") or 0)),
         )
 
 
@@ -301,6 +315,7 @@ class QueueCore:
         self.blocked_entities: set[str] = set()
         self.refresh_poll_ms = DEFAULT_REFRESH_POLL_MS
         self.confirm_timeout_ms = DEFAULT_CONFIRM_TIMEOUT_MS
+        self.max_retries = DEFAULT_MAX_RETRIES
         self._stopped = False
 
     # -- inspection -----------------------------------------------------
@@ -333,6 +348,7 @@ class QueueCore:
             "blocked_entities": sorted(self.blocked_entities),
             "refresh_poll_ms": self.refresh_poll_ms,
             "confirm_timeout_ms": self.confirm_timeout_ms,
+            "max_retries": self.max_retries,
             "last_completed": self.last_completed,
             "last_error": self.last_error,
             "history": list(self.history),
@@ -352,6 +368,7 @@ class QueueCore:
             "blocked_entities": sorted(self.blocked_entities),
             "refresh_poll_ms": self.refresh_poll_ms,
             "confirm_timeout_ms": self.confirm_timeout_ms,
+            "max_retries": self.max_retries,
             "history": list(self.history),
         }
 
@@ -381,6 +398,9 @@ class QueueCore:
             (data or {}).get(
                 "confirm_timeout_ms", DEFAULT_CONFIRM_TIMEOUT_MS
             )
+        )
+        self.set_max_retries(
+            (data or {}).get("max_retries", DEFAULT_MAX_RETRIES)
         )
         if not restore_entries:
             self.blocked_entities.clear()
@@ -493,6 +513,17 @@ class QueueCore:
         )
         return self.confirm_timeout_ms
 
+    def set_max_retries(self, value: Any) -> int:
+        """Set the confirmation-timeout retry limit (3-7, clamped)."""
+        try:
+            retries = int(round(float(value)))
+        except (TypeError, ValueError):
+            retries = DEFAULT_MAX_RETRIES
+        self.max_retries = max(
+            MIN_MAX_RETRIES, min(MAX_MAX_RETRIES, retries)
+        )
+        return self.max_retries
+
     def set_paused(self, paused: bool) -> bool:
         """Switch test mode on/off; returns the new paused state."""
         self.paused = bool(paused)
@@ -576,6 +607,40 @@ class QueueCore:
             except EntrySkipped as err:
                 skipped = True
                 self._record_history(entry, "skipped", reason=str(err))
+            except ConfirmationTimeout as err:
+                if entry.retry < self.max_retries:
+                    # Recreate the action at the end of the queue with
+                    # the retry count incremented.  No refresh entry:
+                    # it already passed for this entity.
+                    self._pending.append(
+                        QueueEntry(
+                            entity_id=entry.entity_id,
+                            turn_on=entry.turn_on,
+                            brightness_pct=entry.brightness_pct,
+                            kind=KIND_ACTION,
+                            retry=entry.retry + 1,
+                        )
+                    )
+                    self._record_history(
+                        entry,
+                        "retry",
+                        error=(
+                            f"{err}; requeued as retry "
+                            f"{entry.retry + 1} of {self.max_retries}"
+                        ),
+                    )
+                else:
+                    self.last_error = self._record_history(
+                        entry,
+                        "failed",
+                        error=(
+                            f"{err}; no retries left "
+                            f"({self.max_retries} used)"
+                        ),
+                    )
+                    self.last_error["failed_at"] = self.last_error[
+                        "finished_at"
+                    ]
             except Exception as err:  # noqa: BLE001 - recorded, then dropped
                 message = str(err) or err.__class__.__name__
                 if entry.kind == KIND_REFRESH:

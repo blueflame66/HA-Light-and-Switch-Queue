@@ -30,6 +30,7 @@ from .const import (
 )
 from .queue_core import (
     KIND_REFRESH,
+    ConfirmationTimeout,
     EntrySkipped,
     QueueCore,
     QueueEntry,
@@ -219,6 +220,13 @@ class LightSwitchQueueManager:
         self._notify()
         return self.core.snapshot()
 
+    async def async_set_max_retries(self, value: float) -> dict[str, Any]:
+        """Set the confirmation-timeout retry limit (device number)."""
+        retries = self.core.set_max_retries(value)
+        _LOGGER.info("Number of retries set to %d", retries)
+        self._notify()
+        return self.core.snapshot()
+
     async def async_refresh_queue(self) -> dict[str, Any]:
         """Re-publish the queue sensor state and return the queue."""
         self._notify()
@@ -297,7 +305,7 @@ class LightSwitchQueueManager:
                 }
             if elapsed_ms >= timeout_ms:
                 last = current.state if current is not None else "missing"
-                raise HomeAssistantError(
+                raise ConfirmationTimeout(
                     f"{entry.entity_id} did not reach the desired state "
                     f"({desired}) within {timeout_ms} ms "
                     f"(last state: {last})"

@@ -92,6 +92,9 @@ with:
   already executing is allowed to finish.
 - **Refresh queue** button — forces the sensor to re-publish the
   current queue.
+- **Number of retries** number — retries after a confirmation
+  timeout (3–7, default 3). Editable on the device page; persists
+  across restarts.
 - **State confirmation timeout** number — how long to watch for the
   desired state after a command is sent, in milliseconds (default
   5000, range 100–60000). Editable on the device page; persists
@@ -137,9 +140,14 @@ data), `light_and_switch_queue.refresh_queue`,
   History noting it was already at that state.
 - After a command is sent, the entity is watched (checked every
   100 ms) until it reaches the desired state, for up to the **State
-  confirmation timeout**. Reaching it records the time in History;
-  timing out marks the entry failed, with the desired state, the
-  timeout, and the last seen state.
+  confirmation timeout**. Reaching it records the time in History.
+  Timing out recreates the action entry at the end of the queue
+  with its retry count incremented (no new Z-Wave refresh entry —
+  it already passed), and that attempt's History outcome is
+  **retry**; once the **Number of retries** is used up, the entry
+  is marked failed, with the desired state, the timeout, and the
+  last seen state. The queue view's **Retry** column starts at 0
+  for the initial attempt.
 - An entry is removed from the queue after it executes.
 - If an entry fails (for example the entity no longer exists), the
   failure is recorded in History and the sensor's `last_error`

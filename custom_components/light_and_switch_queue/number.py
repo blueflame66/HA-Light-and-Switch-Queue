@@ -13,8 +13,10 @@ from .entity import LightSwitchQueueEntity
 from .manager import LightSwitchQueueManager
 from .queue_core import (
     MAX_CONFIRM_TIMEOUT_MS,
+    MAX_MAX_RETRIES,
     MAX_REFRESH_POLL_MS,
     MIN_CONFIRM_TIMEOUT_MS,
+    MIN_MAX_RETRIES,
     MIN_REFRESH_POLL_MS,
 )
 
@@ -27,6 +29,7 @@ async def async_setup_entry(
         [
             RefreshPollDelayNumber(manager, entry),
             ConfirmTimeoutNumber(manager, entry),
+            MaxRetriesNumber(manager, entry),
         ]
     )
 
@@ -89,3 +92,31 @@ class ConfirmTimeoutNumber(LightSwitchQueueEntity, NumberEntity):
 
     async def async_set_native_value(self, value: float) -> None:
         await self._manager.async_set_confirm_timeout_ms(value)
+
+
+class MaxRetriesNumber(LightSwitchQueueEntity, NumberEntity):
+    """Retries after a state-confirmation timeout (3-7, default 3).
+
+    When the confirmation watch times out, the action entry is
+    recreated at the end of the queue with its retry count
+    incremented (no new Z-Wave refresh entry).  Persists across
+    restarts.
+    """
+
+    _attr_icon = "mdi:repeat"
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_native_min_value = MIN_MAX_RETRIES
+    _attr_native_max_value = MAX_MAX_RETRIES
+    _attr_native_step = 1
+    _attr_mode = NumberMode.BOX
+    _attr_suggested_display_precision = 0
+
+    def __init__(self, manager: LightSwitchQueueManager, entry: ConfigEntry) -> None:
+        super().__init__(manager, entry, "max_retries", "Number of retries")
+
+    @property
+    def native_value(self) -> int:
+        return self._manager.core.max_retries
+
+    async def async_set_native_value(self, value: float) -> None:
+        await self._manager.async_set_max_retries(value)
