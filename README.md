@@ -16,7 +16,7 @@ queue keeps growing as more operations are enqueued while it drains.
 2. Install **Light and Switch Queue**, then restart Home Assistant.
 3. Settings → Devices & services → Add integration →
    **Light and Switch Queue**. Set the delay between operations
-   (default 0.5 s), whether pending operations survive a restart
+   (default 500 ms), whether pending operations survive a restart
    (default: yes), and whether the **Light Queue** panel shows in the
    sidebar (default: yes). All can be changed later under Configure.
 
@@ -145,8 +145,10 @@ data), `light_and_switch_queue.refresh_queue`,
 - After a command is sent, the entity is watched (checked every
   100 ms) until it reaches the desired state, for up to the **State
   confirmation timeout**. Reaching it records the time in History.
-  Timing out recreates the action entry at the end of the queue
-  with its retry count incremented (no new Z-Wave refresh entry —
+  Timing out recreates the action entry with its retry count
+  incremented, ahead of the first pending entry for the same
+  entity (otherwise at the end of the queue), so a retry never
+  runs after a later command for that entity (no new Z-Wave refresh entry —
   it already passed), and that attempt's History outcome is
   **retry**; once the **Number of retries** is used up, the entry
   is marked failed, with the desired state, the timeout, and the
@@ -163,8 +165,9 @@ data), `light_and_switch_queue.refresh_queue`,
   across restarts.
 - Pending entries are persisted (unless turned off in Configure) and
   resume after a Home Assistant restart, once HA has fully started.
-  Execution is at-least-once: an operation interrupted mid-flight
-  by a restart or reload is put back at the front and runs again.
+  Execution is at-least-once: an operation is saved the moment it
+  starts and again on shutdown, so one interrupted mid-flight by
+  a full restart or a reload runs again.
 - Only the `light` and `switch` domains are accepted; anything else is
   rejected at enqueue time.
 

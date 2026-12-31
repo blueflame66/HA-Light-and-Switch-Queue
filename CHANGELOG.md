@@ -1,5 +1,21 @@
 # Changelog
 
+## v0.3.5 — 2026-12-31
+
+- A retry is requeued ahead of the first pending entry for the same
+  entity, so it can never run after a later command for that entity
+  and leave it in the wrong state. Other entities' entries still
+  run in between.
+- Enqueueing no longer resets the clear generation: clearing while
+  a command runs suppresses its retry even if new entries are
+  enqueued before it times out.
+- An in-progress command is saved the moment it starts and again
+  on Home Assistant shutdown, so a full HA restart (not just an
+  integration reload) restores and reruns it.
+- The configuration screen's **Delay between operations** is now
+  in milliseconds (default 500, step 50). An existing seconds
+  value is carried over (0.5 s becomes 500 ms) until edited.
+
 ## v0.3.4 — 2026-12-28
 
 - Cache-bust the panel/card JavaScript URL with the version, so

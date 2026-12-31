@@ -28,7 +28,8 @@ def callback(fn): return fn
 mod("homeassistant")
 mod("homeassistant.config_entries", ConfigEntry=Dummy, ConfigFlow=Dummy, OptionsFlow=Dummy)
 mod("homeassistant.const", Platform=Platform, EntityCategory=EntityCategory, UnitOfTime=UnitOfTime,
-    EVENT_HOMEASSISTANT_STARTED="homeassistant_started")
+    EVENT_HOMEASSISTANT_STARTED="homeassistant_started",
+    EVENT_HOMEASSISTANT_STOP="homeassistant_stop")
 mod("homeassistant.core", HomeAssistant=Dummy, ServiceCall=Dummy, SupportsResponse=SupportsResponse, callback=callback)
 mod("homeassistant.exceptions", HomeAssistantError=type("HomeAssistantError", (Exception,), {}))
 mod("homeassistant.helpers")
@@ -240,6 +241,33 @@ async def main():
     # card JS registers without the panel
     await pkg._async_register_card_js(hass)
     assert registered["extra_js"] == pkg.PANEL_MODULE_URL_VERSIONED
+
+    # delay: old delay_seconds option migrates to milliseconds
+    assert mgr.delay_ms == 0  # FakeEntry delay_seconds: 0
+    entry.data = {"delay_seconds": 0.5, "persist_queue": True}
+    assert mgr.delay_ms == 500 and mgr.delay_seconds == 0.5
+    entry.options = {"delay_ms": 250}
+    assert mgr.delay_ms == 250
+    entry.options = {}
+
+    # full HA restart: in-progress command is saved on stop, and
+    # was already saved the moment it started
+    hass3, entry3 = FakeHass(), FakeEntry()
+    mgr3 = LightSwitchQueueManager(hass3, entry3)
+    await mgr3.async_setup()
+    mgr3.core.paused = True  # keep the worker out of this test
+    mgr3.core.enqueue(["light.kitchen", "light.porch"])
+    active = mgr3.core._pending.pop(0)
+    mgr3.core.active = active
+    mgr3._notify()  # entry started -> immediate save
+    await asyncio.sleep(0.01)
+    saved = [e["entity_id"] for e in mgr3._store.data["entries"]]
+    assert saved == ["light.kitchen", "light.porch"], saved
+    mgr3._store.data = None
+    hass3.bus.listeners["homeassistant_stop"](None)
+    await asyncio.sleep(0.01)
+    saved = [e["entity_id"] for e in mgr3._store.data["entries"]]
+    assert saved == ["light.kitchen", "light.porch"], saved
 
     # startup gate: nothing runs until HA started
     hass2, entry2 = FakeHass(), FakeEntry()

@@ -13,15 +13,20 @@ from collections.abc import Callable, Iterable
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import EVENT_HOMEASSISTANT_STARTED
+from homeassistant.const import (
+    EVENT_HOMEASSISTANT_STARTED,
+    EVENT_HOMEASSISTANT_STOP,
+)
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.storage import Store
 
 from .const import (
+    CONF_DELAY_MS,
     CONF_DELAY_SECONDS,
     CONF_PERSIST_QUEUE,
+    DEFAULT_DELAY_MS,
     DEFAULT_DELAY_SECONDS,
     DEFAULT_PERSIST_QUEUE,
     REFRESH_ATTEMPTS,
@@ -58,14 +63,29 @@ class LightSwitchQueueManager:
         self._worker: asyncio.Task[None] | None = None
         self._started = False
         self._unsub_started: Callable[[], None] | None = None
+        self._unsub_stop: Callable[[], None] | None = None
+        self._saved_active_id: str | None = None
+
+    @property
+    def delay_ms(self) -> float:
+        """Inter-command delay in milliseconds.
+
+        Falls back to the pre-v0.3.5 ``delay_seconds`` option so an
+        existing configuration keeps its delay until it is edited.
+        """
+        options = {**self.entry.data, **self.entry.options}
+        try:
+            if CONF_DELAY_MS in options:
+                return max(0.0, float(options[CONF_DELAY_MS]))
+            if CONF_DELAY_SECONDS in options:
+                return max(0.0, float(options[CONF_DELAY_SECONDS]) * 1000)
+        except (TypeError, ValueError):
+            pass
+        return float(DEFAULT_DELAY_MS)
 
     @property
     def delay_seconds(self) -> float:
-        options = {**self.entry.data, **self.entry.options}
-        try:
-            return max(0.0, float(options.get(CONF_DELAY_SECONDS, DEFAULT_DELAY_SECONDS)))
-        except (TypeError, ValueError):
-            return DEFAULT_DELAY_SECONDS
+        return self.delay_ms / 1000
 
     @property
     def persist_queue(self) -> bool:
@@ -81,6 +101,9 @@ class LightSwitchQueueManager:
 
     async def async_setup(self) -> None:
         """Restore persisted state and resume processing the queue."""
+        self._unsub_stop = self.hass.bus.async_listen_once(
+            EVENT_HOMEASSISTANT_STOP, self._async_ha_stop
+        )
         restored = self.core.restore(
             await self._store.async_load(),
             restore_entries=self.persist_queue,
@@ -104,6 +127,23 @@ class LightSwitchQueueManager:
             )
 
     @callback
+    def _async_ha_stop(self, _event: Any) -> None:
+        """Save the queue, active entry included, on HA shutdown.
+
+        A full Home Assistant restart does not unload integrations
+        the way a reload does, so without this an in-progress
+        command could be lost if the delayed save had not flushed.
+        The active entry is also saved the moment it starts (see
+        _notify), so it survives even a hard stop.
+        """
+        self._unsub_stop = None
+        self.core.restore_interrupted(self.core.active)
+        self.hass.async_create_task(
+            self._store.async_save(self._save_data()),
+            name="light_and_switch_queue_stop_save",
+        )
+
+    @callback
     def _async_ha_started(self, _event: Any) -> None:
         self._started = True
         self._unsub_started = None
@@ -111,6 +151,9 @@ class LightSwitchQueueManager:
             self._ensure_worker()
 
     async def async_unload(self) -> None:
+        if self._unsub_stop is not None:
+            self._unsub_stop()
+            self._unsub_stop = None
         if self._unsub_started is not None:
             self._unsub_started()
             self._unsub_started = None
@@ -150,7 +193,18 @@ class LightSwitchQueueManager:
     def _notify(self) -> None:
         for listener in list(self._listeners):
             listener()
-        self._store.async_delay_save(self._save_data, 1.0)
+        active = self.core.active
+        if active is not None and active.entry_id != self._saved_active_id:
+            # Save immediately when a command starts, active entry
+            # included, so a full HA restart (or crash) mid-command
+            # restores and reruns it instead of losing it.
+            self._saved_active_id = active.entry_id
+            self.hass.async_create_task(
+                self._store.async_save(self._save_data()),
+                name="light_and_switch_queue_active_save",
+            )
+        else:
+            self._store.async_delay_save(self._save_data, 1.0)
 
     # -- operations -----------------------------------------------------
 

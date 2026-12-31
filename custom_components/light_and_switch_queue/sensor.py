@@ -51,6 +51,6 @@ class QueueSensor(LightSwitchQueueEntity, SensorEntity):
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         snapshot = self._manager.core.snapshot()
-        snapshot["delay_seconds"] = self._manager.delay_seconds
+        snapshot["delay_ms"] = self._manager.delay_ms
         snapshot["persist_queue"] = self._manager.persist_queue
         return snapshot

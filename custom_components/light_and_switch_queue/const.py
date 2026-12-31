@@ -2,10 +2,13 @@
 
 DOMAIN = "light_and_switch_queue"
 
+CONF_DELAY_MS = "delay_ms"
+# Pre-v0.3.5 option name, still read as a fallback.
 CONF_DELAY_SECONDS = "delay_seconds"
 CONF_PERSIST_QUEUE = "persist_queue"
 CONF_SHOW_SIDEBAR = "show_sidebar"
 
+DEFAULT_DELAY_MS = 500
 DEFAULT_DELAY_SECONDS = 0.5
 DEFAULT_PERSIST_QUEUE = True
 DEFAULT_SHOW_SIDEBAR = True

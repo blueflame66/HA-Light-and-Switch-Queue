@@ -600,6 +600,49 @@ class QueueBehaviourTests(unittest.IsolatedAsyncioTestCase):
             all(e.started_at is None for e in restored.pending)
         )
 
+    async def test_retry_never_after_later_same_entity_command(self) -> None:
+        core = QueueCore()
+        # Separate calls: one call dedupes an entity, later calls
+        # may queue another command for it.
+        core.enqueue_specs([{"entity_id": "light.a", "turn_on": True}])
+        core.enqueue_specs([
+            {"entity_id": "light.b", "turn_on": True},
+            {"entity_id": "light.a", "turn_on": False},
+        ])
+        order = []
+
+        async def executor(entry):
+            order.append((entry.entity_id, entry.turn_on, entry.retry))
+            if entry.entity_id == "light.a" and entry.turn_on and entry.retry == 0:
+                raise queue_core.ConfirmationTimeout("did not reach on")
+
+        await core.drain(executor)
+        # The retry of "a on" runs before the later "a off", never
+        # after it; other entities still run in between.
+        self.assertEqual(order, [
+            ("light.a", True, 0),
+            ("light.b", True, 0),
+            ("light.a", True, 1),
+            ("light.a", False, 0),
+        ])
+
+    async def test_clear_then_enqueue_still_suppresses_retry(self) -> None:
+        core = QueueCore()
+        core.enqueue(["light.a", "light.b"])
+        order = []
+
+        async def executor(entry):
+            order.append(entry.entity_id)
+            if entry.entity_id == "light.a":
+                core.clear()
+                core.enqueue(["light.c"])  # must not reset the clear
+                raise queue_core.ConfirmationTimeout("did not reach on")
+
+        await core.drain(executor)
+        self.assertEqual(order, ["light.a", "light.c"])
+        self.assertEqual(core.history[0]["outcome"], "failed")
+        self.assertIn("queue was cleared", core.history[0]["error"])
+
 
 if __name__ == "__main__":
     unittest.main()

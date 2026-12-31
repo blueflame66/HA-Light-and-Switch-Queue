@@ -491,7 +491,9 @@ class QueueCore:
             )
         self._pending.extend(entries)
         self._stopped = False
-        self._clear_generation = 0
+        # _clear_generation is deliberately not reset here: clearing
+        # while a command runs must still suppress its retry even if
+        # new entries are enqueued before it times out.
         return entries, skipped
 
     def set_refresh_poll_ms(self, value: Any) -> int:
@@ -563,6 +565,8 @@ class QueueCore:
         """
         if entry is None or entry in self._pending:
             return False
+        if self.active is entry:
+            self.active = None
         entry.started_at = None
         self._pending.insert(0, entry)
         return True
@@ -648,18 +652,29 @@ class QueueCore:
                         "finished_at"
                     ]
                 elif entry.retry < self.max_retries:
-                    # Recreate the action at the end of the queue with
-                    # the retry count incremented.  No refresh entry:
-                    # it already passed for this entity.
-                    self._pending.append(
-                        QueueEntry(
-                            entity_id=entry.entity_id,
-                            turn_on=entry.turn_on,
-                            brightness_pct=entry.brightness_pct,
-                            kind=KIND_ACTION,
-                            retry=entry.retry + 1,
-                        )
+                    # Recreate the action with the retry count
+                    # incremented.  No refresh entry: it already
+                    # passed for this entity.  The retry goes ahead
+                    # of the first pending entry for the same entity
+                    # (otherwise the end of the queue), so it can
+                    # never run after a later command for that
+                    # entity and leave it in the wrong state.
+                    retry_entry = QueueEntry(
+                        entity_id=entry.entity_id,
+                        turn_on=entry.turn_on,
+                        brightness_pct=entry.brightness_pct,
+                        kind=KIND_ACTION,
+                        retry=entry.retry + 1,
                     )
+                    insert_at = next(
+                        (
+                            index
+                            for index, pending in enumerate(self._pending)
+                            if pending.entity_id == entry.entity_id
+                        ),
+                        len(self._pending),
+                    )
+                    self._pending.insert(insert_at, retry_entry)
                     self._record_history(
                         entry,
                         "retry",
