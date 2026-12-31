@@ -643,6 +643,16 @@ class QueueBehaviourTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(core.history[0]["outcome"], "failed")
         self.assertIn("queue was cleared", core.history[0]["error"])
 
+    def test_history_keeps_latest_100(self) -> None:
+        core = QueueCore()
+        for i in range(120):
+            core._record_history(
+                queue_core.QueueEntry(f"light.e{i}"), "completed"
+            )
+        self.assertEqual(len(core.history), 100)
+        self.assertEqual(core.history[0]["entity_id"], "light.e20")
+        self.assertEqual(core.history[-1]["entity_id"], "light.e119")
+
 
 if __name__ == "__main__":
     unittest.main()

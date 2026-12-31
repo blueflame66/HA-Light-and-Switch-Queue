@@ -1,5 +1,20 @@
 # Changelog
 
+## v0.3.7 — 2026-12-31
+
+- History can be filtered by entity: a dropdown above the History
+  table lists every entity in the history (plus All entities),
+  with a "Showing X of Y" count. The selection survives the
+  panel's one-second refresh.
+- History now keeps the latest 100 entries, double the previous
+  50. Existing history is kept; it just grows further before the
+  oldest entries drop off.
+
+## v0.3.6 — 2026-12-31
+
+- Added a brand icon (switch with queue dots), shown in HACS and
+  Settings → Devices & Services.
+
 ## v0.3.5 — 2026-12-31
 
 - A retry is requeued ahead of the first pending entry for the same

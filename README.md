@@ -161,7 +161,7 @@ data), `light_and_switch_queue.refresh_queue`,
 - If an entry fails (for example the entity no longer exists), the
   failure is recorded in History and the sensor's `last_error`
   attribute, the entry is dropped, and processing continues — one bad
-  entity cannot wedge the queue. History (last 50 outcomes) persists
+  entity cannot wedge the queue. History (last 100 outcomes) persists
   across restarts.
 - Pending entries are persisted (unless turned off in Configure) and
   resume after a Home Assistant restart, once HA has fully started.

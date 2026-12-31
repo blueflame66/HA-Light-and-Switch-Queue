@@ -38,7 +38,7 @@ PANEL_MODULE_URL = "/light_and_switch_queue/queue-panel.js"
 # Cache-bust the panel/card JS on every release: browsers otherwise
 # keep serving the previous version's file from cache (the Clear
 # history button in v0.3.3 was invisible for exactly this reason).
-PANEL_MODULE_URL_VERSIONED = f"{PANEL_MODULE_URL}?v=0.3.5"
+PANEL_MODULE_URL_VERSIONED = f"{PANEL_MODULE_URL}?v=0.3.7"
 
 _SERVICES = (
     SERVICE_ENQUEUE,

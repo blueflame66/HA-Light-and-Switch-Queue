@@ -82,7 +82,11 @@ class LightAndSwitchQueuePanel extends HTMLElement {
         <span id="summary" class="muted"></span>
       </div>
       <div class="card"><div id="queue"></div></div>
-      <div class="card"><h3>History</h3><button id="clear-history" class="danger">Clear history</button><div id="history"></div></div>
+      <div class="card"><h3>History</h3>
+        <label>Entity <select id="history-filter"><option value="">All entities</option></select></label>
+        <span id="history-count" class="muted"></span>
+        <button id="clear-history" class="danger">Clear history</button>
+        <div id="history"></div></div>
       <div class="card"><div id="last" class="muted"></div></div>
     </div>`;
     this.querySelector("#refresh").onclick = async () => {
@@ -97,6 +101,10 @@ class LightAndSwitchQueuePanel extends HTMLElement {
     this.querySelector("#clear").onclick = async () => {
       if (!confirm("Remove every pending entry from the queue?")) return;
       this._data = await this._call("clear_queue", {});
+      this._draw();
+    };
+    this.querySelector("#history-filter").onchange = (event) => {
+      this._historyFilter = event.target.value;
       this._draw();
     };
     this.querySelector("#clear-history").onclick = async () => {
@@ -192,11 +200,44 @@ class LightAndSwitchQueuePanel extends HTMLElement {
     const historyBox = this.querySelector("#history");
     if (historyBox) {
       historyBox.innerHTML = "";
-      const history = (data.history || []).slice().reverse();
+      const allHistory = (data.history || []).slice().reverse();
+      // Keep the entity filter's options in step with the history,
+      // preserving the current selection across refreshes.
+      const filterSelect = this.querySelector("#history-filter");
+      if (filterSelect) {
+        const entities = [...new Set(allHistory.map((e) => e.entity_id))].sort();
+        const wanted = entities.join("\n");
+        if (filterSelect.dataset.entities !== wanted) {
+          filterSelect.dataset.entities = wanted;
+          const selected = this._historyFilter || "";
+          filterSelect.innerHTML = "";
+          const all = document.createElement("option");
+          all.value = "";
+          all.textContent = "All entities";
+          filterSelect.append(all);
+          for (const entityId of entities) {
+            const option = document.createElement("option");
+            option.value = entityId;
+            option.textContent = `${this._friendly(entityId)} (${entityId})`;
+            filterSelect.append(option);
+          }
+          filterSelect.value = entities.includes(selected) ? selected : "";
+          this._historyFilter = filterSelect.value;
+        }
+      }
+      const history = this._historyFilter
+        ? allHistory.filter((e) => e.entity_id === this._historyFilter)
+        : allHistory;
+      const count = this.querySelector("#history-count");
+      if (count) {
+        count.textContent = allHistory.length
+          ? `Showing ${history.length} of ${allHistory.length}`
+          : "";
+      }
       if (!history.length) {
         const p = document.createElement("p");
         p.className = "muted";
-        p.textContent = "Nothing has run yet.";
+        p.textContent = allHistory.length ? "No history for this entity." : "Nothing has run yet.";
         historyBox.append(p);
       } else {
         const table = document.createElement("table");

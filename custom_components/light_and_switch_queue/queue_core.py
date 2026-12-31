@@ -39,7 +39,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 ALLOWED_DOMAINS = ("light", "switch")
-HISTORY_LIMIT = 50
+HISTORY_LIMIT = 100
 DEFAULT_REFRESH_POLL_MS = 200
 MIN_REFRESH_POLL_MS = 10
 MAX_REFRESH_POLL_MS = 5000
