@@ -49,6 +49,12 @@ MAX_CONFIRM_TIMEOUT_MS = 60000
 DEFAULT_MAX_RETRIES = 3
 MIN_MAX_RETRIES = 3
 MAX_MAX_RETRIES = 7
+DEFAULT_DELAY_MS = 500
+MIN_DELAY_MS = 0
+MAX_DELAY_MS = 60000
+DEFAULT_REFRESH_ATTEMPTS = 25
+MIN_REFRESH_ATTEMPTS = 10
+MAX_REFRESH_ATTEMPTS = 50
 # Brightness match tolerance in percentage points (HA stores 0-255,
 # so a requested percent rarely round-trips exactly).
 BRIGHTNESS_TOLERANCE_PCT = 1
@@ -316,6 +322,12 @@ class QueueCore:
         self.refresh_poll_ms = DEFAULT_REFRESH_POLL_MS
         self.confirm_timeout_ms = DEFAULT_CONFIRM_TIMEOUT_MS
         self.max_retries = DEFAULT_MAX_RETRIES
+        self.delay_ms = DEFAULT_DELAY_MS
+        self.refresh_attempts = DEFAULT_REFRESH_ATTEMPTS
+        self.bypass_zwave_refresh = False
+        self.notify_service: str | None = None
+        # Called with the history record whenever an entry fails.
+        self.failed_listener: Callable[[dict[str, Any]], None] | None = None
         self._stopped = False
         self._clear_generation = 0
 
@@ -350,6 +362,10 @@ class QueueCore:
             "refresh_poll_ms": self.refresh_poll_ms,
             "confirm_timeout_ms": self.confirm_timeout_ms,
             "max_retries": self.max_retries,
+            "delay_ms": self.delay_ms,
+            "refresh_attempts": self.refresh_attempts,
+            "bypass_zwave_refresh": self.bypass_zwave_refresh,
+            "notify_service": self.notify_service,
             "last_completed": self.last_completed,
             "last_error": self.last_error,
             "history": list(self.history),
@@ -370,6 +386,10 @@ class QueueCore:
             "refresh_poll_ms": self.refresh_poll_ms,
             "confirm_timeout_ms": self.confirm_timeout_ms,
             "max_retries": self.max_retries,
+            "delay_ms": self.delay_ms,
+            "refresh_attempts": self.refresh_attempts,
+            "bypass_zwave_refresh": self.bypass_zwave_refresh,
+            "notify_service": self.notify_service,
             "history": list(self.history),
         }
 
@@ -402,6 +422,17 @@ class QueueCore:
         )
         self.set_max_retries(
             (data or {}).get("max_retries", DEFAULT_MAX_RETRIES)
+        )
+        self.set_delay_ms((data or {}).get("delay_ms", DEFAULT_DELAY_MS))
+        self.set_refresh_attempts(
+            (data or {}).get("refresh_attempts", DEFAULT_REFRESH_ATTEMPTS)
+        )
+        self.bypass_zwave_refresh = bool(
+            (data or {}).get("bypass_zwave_refresh", False)
+        )
+        notify_service = (data or {}).get("notify_service")
+        self.notify_service = (
+            str(notify_service) if notify_service else None
         )
         if not restore_entries:
             self.blocked_entities.clear()
@@ -529,6 +560,36 @@ class QueueCore:
         )
         return self.max_retries
 
+    def set_delay_ms(self, value: Any) -> int:
+        """Set the delay between operations (ms, clamped)."""
+        try:
+            ms = int(round(float(value)))
+        except (TypeError, ValueError):
+            ms = DEFAULT_DELAY_MS
+        self.delay_ms = max(MIN_DELAY_MS, min(MAX_DELAY_MS, ms))
+        return self.delay_ms
+
+    def set_refresh_attempts(self, value: Any) -> int:
+        """Set Z-Wave refresh checks before failing (10-50, clamped)."""
+        try:
+            attempts = int(round(float(value)))
+        except (TypeError, ValueError):
+            attempts = DEFAULT_REFRESH_ATTEMPTS
+        self.refresh_attempts = max(
+            MIN_REFRESH_ATTEMPTS, min(MAX_REFRESH_ATTEMPTS, attempts)
+        )
+        return self.refresh_attempts
+
+    def set_bypass_zwave_refresh(self, bypass: bool) -> bool:
+        self.bypass_zwave_refresh = bool(bypass)
+        return self.bypass_zwave_refresh
+
+    def set_notify_service(self, service: Any) -> str | None:
+        """Notify service for failed outcomes; None/''/'None' = off."""
+        text = str(service).strip() if service else ""
+        self.notify_service = text if text and text != "None" else None
+        return self.notify_service
+
     def set_paused(self, paused: bool) -> bool:
         """Switch test mode on/off; returns the new paused state."""
         self.paused = bool(paused)
@@ -594,6 +655,8 @@ class QueueCore:
         }
         self.history.append(record)
         del self.history[:-HISTORY_LIMIT]
+        if outcome == "failed" and self.failed_listener is not None:
+            self.failed_listener(record)
         return record
 
     async def drain(

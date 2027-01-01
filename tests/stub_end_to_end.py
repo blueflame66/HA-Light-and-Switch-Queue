@@ -18,7 +18,7 @@ class Dummy:
 mod("voluptuous", Schema=Dummy, Required=lambda *a, **k: a[0], Optional=lambda *a, **k: a[0],
     All=lambda *a, **k: a, Coerce=lambda *a, **k: a, Range=Dummy)
 
-class Platform(enum.Enum): SENSOR="sensor"; BUTTON="button"; SWITCH="switch"; NUMBER="number"
+class Platform(enum.Enum): SENSOR="sensor"; BUTTON="button"; SWITCH="switch"; NUMBER="number"; SELECT="select"
 class SupportsResponse(enum.Enum): OPTIONAL="optional"; ONLY="only"; NONE="none"
 class SensorStateClass(enum.Enum): MEASUREMENT="measurement"
 class EntityCategory(enum.Enum): CONFIG="config"
@@ -64,6 +64,7 @@ mod("homeassistant.components.button", ButtonEntity=Entity)
 mod("homeassistant.components.switch", SwitchEntity=Entity)
 class NumberMode(enum.Enum): BOX="box"; SLIDER="slider"
 mod("homeassistant.components.number", NumberEntity=Entity, NumberMode=NumberMode)
+mod("homeassistant.components.select", SelectEntity=Entity)
 registered = {}
 class FakeHttp:
     async def async_register_static_paths(self, paths): registered["static"] = paths
@@ -112,6 +113,9 @@ class FakeServices:
     def __init__(self, hass):
         self.calls = []; self.hass = hass
         self.refresh_works = True; self.apply_state = True; self.fail_next = False
+    def async_services(self):
+        return {"notify": {"pushover": {}, "mobile_app_phone": {},
+                           "send_message": {}, "notify": {}}}
     async def async_call(self, domain, service, data, blocking=False):
         self.calls.append((domain, service, dict(data), blocking))
         if self.fail_next and service in ("turn_on", "turn_off"):
@@ -242,13 +246,53 @@ async def main():
     await pkg._async_register_card_js(hass)
     assert registered["extra_js"] == pkg.PANEL_MODULE_URL_VERSIONED
 
-    # delay: old delay_seconds option migrates to milliseconds
-    assert mgr.delay_ms == 0  # FakeEntry delay_seconds: 0
-    entry.data = {"delay_seconds": 0.5, "persist_queue": True}
-    assert mgr.delay_ms == 500 and mgr.delay_seconds == 0.5
-    entry.options = {"delay_ms": 250}
-    assert mgr.delay_ms == 250
-    entry.options = {}
+    # delay: device number now; old config option migrates at setup
+    assert mgr.delay_ms == 0  # FakeEntry delay_seconds: 0 migrated
+    hass_d, entry_d = FakeHass(), FakeEntry()
+    entry_d.data = {"delay_ms": 250, "persist_queue": True}
+    mgr_d = LightSwitchQueueManager(hass_d, entry_d)
+    await mgr_d.async_setup()
+    assert mgr_d.delay_ms == 250 and mgr_d.delay_seconds == 0.25
+    await mgr_d.async_set_delay_ms(750)
+    assert mgr_d.core.delay_ms == 750
+
+    # notification platform: options, failed outcome sends title/detail
+    assert mgr.notify_service_options() == [
+        "None", "mobile_app_phone", "pushover"]
+    await mgr.async_set_notify_service("pushover")
+    hass.states._s["light.kitchen"].attributes["friendly_name"] = "Kitchen"
+    hass.services.fail_next = True
+    hass.services.apply_state = False
+    mgr.core.set_max_retries(3)
+    before = len(hass.services.calls)
+    await mgr.async_enqueue(entries=[
+        {"entity_id": "light.kitchen", "turn_on": True}])
+    await asyncio.sleep(0.05)
+    # first attempt fails -> retry outcome, no notification yet;
+    # exhaust retries by failing confirmation repeatedly is slow,
+    # so drive the failed path directly:
+    mgr._on_entry_failed({
+        "entity_id": "light.kitchen", "outcome": "failed",
+        "error": "Kitchen did not reach the desired state (on)"})
+    await asyncio.sleep(0.01)
+    notify_calls = [c for c in hass.services.calls[before:]
+                    if c[0] == "notify"]
+    assert notify_calls == [("notify", "pushover",
+        {"title": "Kitchen",
+         "message": "Kitchen did not reach the desired state (on)"},
+        True)], notify_calls
+    await mgr.async_set_notify_service("None")
+    assert mgr.core.notify_service is None
+    hass.services.apply_state = True
+
+    # bypass: no refresh entry for a Z-Wave entity while bypassed
+    await mgr.async_set_bypass_zwave_refresh(True)
+    result = await mgr.async_enqueue(entries=[
+        {"entity_id": "switch.garage", "turn_on": True}])
+    assert [e["kind"] for e in result["queued"]] == ["action"], result
+    await mgr.async_set_bypass_zwave_refresh(False)
+    await mgr.async_set_refresh_attempts(10)
+    assert mgr.core.refresh_attempts == 10
 
     # full HA restart: in-progress command is saved on stop, and
     # was already saved the moment it started

@@ -15,10 +15,12 @@ queue keeps growing as more operations are enqueued while it drains.
    with category **Integration**.
 2. Install **Light and Switch Queue**, then restart Home Assistant.
 3. Settings → Devices & services → Add integration →
-   **Light and Switch Queue**. Set the delay between operations
-   (default 500 ms), whether pending operations survive a restart
-   (default: yes), and whether the **Light Queue** panel shows in the
-   sidebar (default: yes). All can be changed later under Configure.
+   **Light and Switch Queue**. Set whether pending operations
+   survive a restart (default: yes) and whether the **Light Queue**
+   panel shows in the sidebar (default: yes). Both can be changed
+   later under Configure. Everything else — delay between
+   operations, retries, timeouts, Z-Wave refresh behaviour, failure
+   notifications — is set on the device page.
 
 ## Queueing operations
 
@@ -104,6 +106,17 @@ with:
   checks in the Z-Wave refresh step, in milliseconds (default 200,
   range 10–5000). Editable on the device page; persists across
   restarts.
+- **Delay between operations** number — delay between entries, in
+  milliseconds (default 500, range 0–60000). Editable on the device
+  page; persists across restarts.
+- **Z-Wave refresh attempts** number — answer checks in the Z-Wave
+  refresh step before it fails (10–50, default 25).
+- **Bypass Z-Wave refresh** switch — while on, Z-Wave commands
+  queue without a refresh entry.
+- **Notification platform** select — a `notify.*` service (e.g.
+  pushover) that receives a message for every failed outcome,
+  titled with the entity's friendly name, message = the History
+  Detail. `None` (default) sends nothing.
 - **Test mode (pause processing)** switch — while on, entries
   accumulate in the queue and nothing executes, so you can inspect
   what a script queued before letting it run. An entry already
@@ -126,7 +139,8 @@ data), `light_and_switch_queue.refresh_queue`,
 - **Z-Wave entities** (platform `zwave_js`) get a refresh entry
   inserted immediately before their action entry. The refresh step
   listens for the node's *value updated* event, calls
-  `zwave_js.refresh_value`, then checks up to 25 times, with the
+  `zwave_js.refresh_value`, then checks up to the configured **Z-Wave refresh attempts**
+  (10–50, default 25) times, with the
   device's **Z-Wave refresh poll delay** (default 200 ms) between
   checks, for the device to answer: a *value updated* event for
   the entity's primary value (fires even when the value is

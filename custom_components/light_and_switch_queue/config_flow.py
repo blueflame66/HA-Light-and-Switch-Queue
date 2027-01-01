@@ -10,44 +10,19 @@ from homeassistant.core import callback
 from homeassistant.helpers import selector
 
 from .const import (
-    CONF_DELAY_MS,
-    CONF_DELAY_SECONDS,
     CONF_PERSIST_QUEUE,
     CONF_SHOW_SIDEBAR,
-    DEFAULT_DELAY_MS,
     DEFAULT_PERSIST_QUEUE,
     DEFAULT_SHOW_SIDEBAR,
     DOMAIN,
 )
 
 
-def _delay_default_ms(defaults: dict[str, Any]) -> float:
-    """Current delay in ms, migrating a pre-v0.3.5 seconds value."""
-    try:
-        if CONF_DELAY_MS in defaults:
-            return float(defaults[CONF_DELAY_MS])
-        if CONF_DELAY_SECONDS in defaults:
-            return float(defaults[CONF_DELAY_SECONDS]) * 1000
-    except (TypeError, ValueError):
-        pass
-    return float(DEFAULT_DELAY_MS)
 
 
 def _schema(defaults: dict[str, Any]) -> vol.Schema:
     return vol.Schema(
         {
-            vol.Required(
-                CONF_DELAY_MS,
-                default=_delay_default_ms(defaults),
-            ): selector.NumberSelector(
-                selector.NumberSelectorConfig(
-                    min=0,
-                    max=60000,
-                    step=50,
-                    mode=selector.NumberSelectorMode.BOX,
-                    unit_of_measurement="ms",
-                )
-            ),
             vol.Required(
                 CONF_PERSIST_QUEUE,
                 default=defaults.get(CONF_PERSIST_QUEUE, DEFAULT_PERSIST_QUEUE),
@@ -81,7 +56,7 @@ class LightSwitchQueueConfigFlow(ConfigFlow, domain=DOMAIN):
 
 
 class LightSwitchQueueOptionsFlow(OptionsFlow):
-    """Change the inter-command delay and queue persistence."""
+    """Change queue persistence and sidebar visibility."""
 
     def __init__(self, config_entry: ConfigEntry) -> None:
         self._config_entry = config_entry

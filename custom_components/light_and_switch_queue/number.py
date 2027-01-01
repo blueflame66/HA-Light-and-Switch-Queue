@@ -1,4 +1,4 @@
-"""Editable device settings: refresh poll delay, confirm timeout."""
+"""Editable device settings (all config-category numbers)."""
 
 from __future__ import annotations
 
@@ -13,10 +13,14 @@ from .entity import LightSwitchQueueEntity
 from .manager import LightSwitchQueueManager
 from .queue_core import (
     MAX_CONFIRM_TIMEOUT_MS,
+    MAX_DELAY_MS,
     MAX_MAX_RETRIES,
+    MAX_REFRESH_ATTEMPTS,
     MAX_REFRESH_POLL_MS,
     MIN_CONFIRM_TIMEOUT_MS,
+    MIN_DELAY_MS,
     MIN_MAX_RETRIES,
+    MIN_REFRESH_ATTEMPTS,
     MIN_REFRESH_POLL_MS,
 )
 
@@ -27,7 +31,9 @@ async def async_setup_entry(
     manager: LightSwitchQueueManager = hass.data[DOMAIN][entry.entry_id]
     async_add_entities(
         [
+            DelayNumber(manager, entry),
             RefreshPollDelayNumber(manager, entry),
+            RefreshAttemptsNumber(manager, entry),
             ConfirmTimeoutNumber(manager, entry),
             MaxRetriesNumber(manager, entry),
         ]
@@ -38,7 +44,8 @@ class RefreshPollDelayNumber(LightSwitchQueueEntity, NumberEntity):
     """Delay between Z-Wave refresh timestamp checks, in milliseconds.
 
     Shown on the Light and Switch Queue device page; default 200 ms.
-    The refresh step checks the entity timestamp up to 25 times with
+    The refresh step checks for an answer up to the configured
+    number of attempts (default 25) with
     this delay between checks.  The value persists across restarts.
     """
 
@@ -120,3 +127,64 @@ class MaxRetriesNumber(LightSwitchQueueEntity, NumberEntity):
 
     async def async_set_native_value(self, value: float) -> None:
         await self._manager.async_set_max_retries(value)
+
+
+class DelayNumber(LightSwitchQueueEntity, NumberEntity):
+    """Delay between operations, in milliseconds (default 500).
+
+    Moved here from the integration configuration screen in
+    v0.4.0; a previously configured value was carried over.
+    Persists across restarts.
+    """
+
+    _attr_icon = "mdi:timer-sand"
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_native_unit_of_measurement = UnitOfTime.MILLISECONDS
+    _attr_native_min_value = MIN_DELAY_MS
+    _attr_native_max_value = MAX_DELAY_MS
+    _attr_native_step = 50
+    _attr_mode = NumberMode.BOX
+    _attr_suggested_display_precision = 0
+
+    def __init__(self, manager: LightSwitchQueueManager, entry: ConfigEntry) -> None:
+        super().__init__(
+            manager, entry, "delay_between_operations",
+            "Delay between operations",
+        )
+
+    @property
+    def native_value(self) -> int:
+        return self._manager.core.delay_ms
+
+    async def async_set_native_value(self, value: float) -> None:
+        await self._manager.async_set_delay_ms(value)
+
+
+class RefreshAttemptsNumber(LightSwitchQueueEntity, NumberEntity):
+    """Z-Wave refresh checks before the step fails (10-50, default 25).
+
+    Each check waits the refresh poll delay.  No answer after this
+    many checks fails the refresh and blocks downstream entries for
+    that entity.  Persists across restarts.
+    """
+
+    _attr_icon = "mdi:counter"
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_native_min_value = MIN_REFRESH_ATTEMPTS
+    _attr_native_max_value = MAX_REFRESH_ATTEMPTS
+    _attr_native_step = 1
+    _attr_mode = NumberMode.BOX
+    _attr_suggested_display_precision = 0
+
+    def __init__(self, manager: LightSwitchQueueManager, entry: ConfigEntry) -> None:
+        super().__init__(
+            manager, entry, "zwave_refresh_attempts",
+            "Z-Wave refresh attempts",
+        )
+
+    @property
+    def native_value(self) -> int:
+        return self._manager.core.refresh_attempts
+
+    async def async_set_native_value(self, value: float) -> None:
+        await self._manager.async_set_refresh_attempts(value)

@@ -6,7 +6,6 @@
     "step": {
       "user": {
         "data": {
-          "delay_ms": "Delay between operations (milliseconds)",
           "persist_queue": "Keep pending operations across a Home Assistant restart",
           "show_sidebar": "Show Light Queue in the sidebar"
         },
@@ -19,7 +18,6 @@
     "step": {
       "init": {
         "data": {
-          "delay_ms": "Delay between operations (milliseconds)",
           "persist_queue": "Keep pending operations across a Home Assistant restart",
           "show_sidebar": "Show Light Queue in the sidebar"
         },

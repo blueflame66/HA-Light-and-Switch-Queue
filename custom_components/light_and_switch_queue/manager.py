@@ -26,10 +26,7 @@ from .const import (
     CONF_DELAY_MS,
     CONF_DELAY_SECONDS,
     CONF_PERSIST_QUEUE,
-    DEFAULT_DELAY_MS,
-    DEFAULT_DELAY_SECONDS,
     DEFAULT_PERSIST_QUEUE,
-    REFRESH_ATTEMPTS,
     STORAGE_KEY,
     STORAGE_VERSION,
     ZWAVE_PLATFORM,
@@ -67,12 +64,16 @@ class LightSwitchQueueManager:
         self._saved_active_id: str | None = None
 
     @property
-    def delay_ms(self) -> float:
-        """Inter-command delay in milliseconds.
+    def delay_ms(self) -> int:
+        """Inter-command delay in milliseconds (device number)."""
+        return self.core.delay_ms
 
-        Falls back to the pre-v0.3.5 ``delay_seconds`` option so an
-        existing configuration keeps its delay until it is edited.
-        """
+    @property
+    def delay_seconds(self) -> float:
+        return self.core.delay_ms / 1000
+
+    def _legacy_delay_ms(self) -> float | None:
+        """Delay from the old config-screen option, if one was set."""
         options = {**self.entry.data, **self.entry.options}
         try:
             if CONF_DELAY_MS in options:
@@ -81,11 +82,7 @@ class LightSwitchQueueManager:
                 return max(0.0, float(options[CONF_DELAY_SECONDS]) * 1000)
         except (TypeError, ValueError):
             pass
-        return float(DEFAULT_DELAY_MS)
-
-    @property
-    def delay_seconds(self) -> float:
-        return self.delay_ms / 1000
+        return None
 
     @property
     def persist_queue(self) -> bool:
@@ -104,10 +101,18 @@ class LightSwitchQueueManager:
         self._unsub_stop = self.hass.bus.async_listen_once(
             EVENT_HOMEASSISTANT_STOP, self._async_ha_stop
         )
+        stored = await self._store.async_load()
         restored = self.core.restore(
-            await self._store.async_load(),
+            stored,
             restore_entries=self.persist_queue,
         )
+        if "delay_ms" not in (stored or {}) and (
+            legacy := self._legacy_delay_ms()
+        ) is not None:
+            # Delay moved from the config screen to a device number
+            # in v0.4.0; carry the configured value over once.
+            self.core.set_delay_ms(legacy)
+        self.core.failed_listener = self._on_entry_failed
         if restored:
             _LOGGER.info(
                 "Restored %d queued light/switch operation(s)%s",
@@ -234,7 +239,9 @@ class LightSwitchQueueManager:
         ]
         specs.extend(dict(entry) for entry in (entries or []))
         for spec in specs:
-            if self._is_zwave(str(spec.get("entity_id", ""))):
+            if not self.core.bypass_zwave_refresh and self._is_zwave(
+                str(spec.get("entity_id", ""))
+            ):
                 spec["refresh_first"] = True
         try:
             queued, skipped = self.core.enqueue_specs(specs)
@@ -319,6 +326,98 @@ class LightSwitchQueueManager:
         self._notify()
         return self.core.snapshot()
 
+    async def async_set_delay_ms(self, value: float) -> dict[str, Any]:
+        ms = self.core.set_delay_ms(value)
+        _LOGGER.info("Delay between operations set to %d ms", ms)
+        self._notify()
+        return self.core.snapshot()
+
+    async def async_set_refresh_attempts(
+        self, value: float
+    ) -> dict[str, Any]:
+        attempts = self.core.set_refresh_attempts(value)
+        _LOGGER.info("Z-Wave refresh attempts set to %d", attempts)
+        self._notify()
+        return self.core.snapshot()
+
+    async def async_set_bypass_zwave_refresh(
+        self, bypass: bool
+    ) -> dict[str, Any]:
+        self.core.set_bypass_zwave_refresh(bypass)
+        _LOGGER.info(
+            "Z-Wave refresh %s", "bypassed" if bypass else "enabled"
+        )
+        self._notify()
+        return self.core.snapshot()
+
+    async def async_set_notify_service(
+        self, service: str | None
+    ) -> dict[str, Any]:
+        selected = self.core.set_notify_service(service)
+        _LOGGER.info(
+            "Failure notifications %s",
+            f"via notify.{selected}" if selected else "off",
+        )
+        self._notify()
+        return self.core.snapshot()
+
+    def notify_service_options(self) -> list[str]:
+        """Selectable notification platforms: notify.* services.
+
+        ``send_message`` (entity-targeted) and the generic ``notify``
+        service are excluded; named platforms like ``pushover`` and
+        ``mobile_app_*`` are what the select is for.
+        """
+        services = self.hass.services.async_services().get("notify", {})
+        options = sorted(
+            name
+            for name in services
+            if name not in ("send_message", "notify")
+        )
+        current = self.core.notify_service
+        if current and current not in options:
+            options.append(current)
+        return ["None", *options]
+
+    @callback
+    def _on_entry_failed(self, record: dict[str, Any]) -> None:
+        if self.core.notify_service:
+            self.hass.async_create_task(
+                self._async_notify_failed(record),
+                name="light_and_switch_queue_failure_notify",
+            )
+
+    async def _async_notify_failed(self, record: dict[str, Any]) -> None:
+        service = self.core.notify_service
+        if not service:
+            return
+        entity_id = record.get("entity_id", "")
+        state = self.hass.states.get(entity_id)
+        title = (
+            state.attributes.get("friendly_name")
+            if state is not None
+            else None
+        ) or entity_id
+        message = (
+            record.get("error")
+            or record.get("reason")
+            or record.get("detail")
+            or "Failed"
+        )
+        try:
+            await self.hass.services.async_call(
+                "notify",
+                service,
+                {"title": title, "message": message},
+                blocking=True,
+            )
+        except Exception as err:  # noqa: BLE001 - never break the queue
+            _LOGGER.warning(
+                "Failure notification via notify.%s failed: %s",
+                service,
+                err,
+            )
+
     async def async_refresh_queue(self) -> dict[str, Any]:
         """Re-publish the queue sensor state and return the queue."""
         self._notify()
@@ -351,6 +450,8 @@ class LightSwitchQueueManager:
         self, entry: QueueEntry
     ) -> dict[str, Any] | None:
         if entry.kind == KIND_REFRESH:
+            if self.core.bypass_zwave_refresh:
+                return {"detail": "Z-Wave refresh bypassed"}
             return await self._async_refresh_zwave(entry)
         state = self.hass.states.get(entry.entity_id)
         if state is None:
@@ -518,8 +619,8 @@ class LightSwitchQueueManager:
         unchanged, whereas the entity's ``last_updated`` /
         ``last_reported`` timestamps do not move in that case (HA
         does not rewrite an identical state).  The timestamp change
-        is kept as a fallback signal.  Checks up to REFRESH_ATTEMPTS
-        times, ``refresh_poll_ms`` apart (the device number, default
+        is kept as a fallback signal.  Checks up to the configured
+        refresh_attempts times, ``refresh_poll_ms`` apart (the device number, default
         200 ms).  No answer means this step fails, which blocks
         downstream entries for the entity until the queue completes
         (QueueCore.drain).
@@ -559,7 +660,7 @@ class LightSwitchQueueManager:
         )
         try:
             refresh_timeout = (
-                REFRESH_ATTEMPTS * self.core.refresh_poll_ms / 1000 + 15.0
+                self.core.refresh_attempts * self.core.refresh_poll_ms / 1000 + 15.0
             )
             try:
                 async with asyncio.timeout(refresh_timeout):
@@ -574,7 +675,7 @@ class LightSwitchQueueManager:
                     f"Z-Wave refresh call for {entry.entity_id} did "
                     f"not return within {refresh_timeout:.0f} s"
                 ) from err
-            for attempt in range(1, REFRESH_ATTEMPTS + 1):
+            for attempt in range(1, self.core.refresh_attempts + 1):
                 if answered.is_set():
                     return {
                         "detail": (
@@ -595,13 +696,13 @@ class LightSwitchQueueManager:
                         ),
                         "refresh_attempts": attempt,
                     }
-                if attempt < REFRESH_ATTEMPTS:
+                if attempt < self.core.refresh_attempts:
                     await asyncio.sleep(self.core.refresh_poll_ms / 1000)
         finally:
             if callable(unsubscribe):
                 unsubscribe()
         raise HomeAssistantError(
             f"Z-Wave refresh got no answer from {entry.entity_id} "
-            f"after {REFRESH_ATTEMPTS} checks "
+            f"after {self.core.refresh_attempts} checks "
             f"({self.core.refresh_poll_ms} ms apart)"
         )

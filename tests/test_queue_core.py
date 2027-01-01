@@ -653,6 +653,39 @@ class QueueBehaviourTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(core.history[0]["entity_id"], "light.e20")
         self.assertEqual(core.history[-1]["entity_id"], "light.e119")
 
+    def test_device_settings_clamp_and_persist(self) -> None:
+        core = QueueCore()
+        self.assertEqual(core.set_delay_ms(750), 750)
+        self.assertEqual(core.set_delay_ms(-5), 0)
+        self.assertEqual(core.set_delay_ms(999999), 60000)
+        self.assertEqual(core.set_refresh_attempts(5), 10)
+        self.assertEqual(core.set_refresh_attempts(99), 50)
+        self.assertEqual(core.set_refresh_attempts(30), 30)
+        core.set_bypass_zwave_refresh(True)
+        self.assertEqual(core.set_notify_service("pushover"), "pushover")
+        restored = QueueCore()
+        restored.restore(core.storage_data())
+        self.assertEqual(restored.delay_ms, 60000)
+        self.assertEqual(restored.refresh_attempts, 30)
+        self.assertTrue(restored.bypass_zwave_refresh)
+        self.assertEqual(restored.notify_service, "pushover")
+        self.assertIsNone(core.set_notify_service("None"))
+
+    async def test_failed_listener_only_on_failed(self) -> None:
+        core = QueueCore()
+        seen = []
+        core.failed_listener = seen.append
+        core.enqueue(["light.a", "light.b"])
+
+        async def executor(entry):
+            if entry.entity_id == "light.a":
+                raise RuntimeError("boom")
+
+        await core.drain(executor)
+        self.assertEqual(len(seen), 1)
+        self.assertEqual(seen[0]["entity_id"], "light.a")
+        self.assertEqual(seen[0]["outcome"], "failed")
+
 
 if __name__ == "__main__":
     unittest.main()

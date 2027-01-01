@@ -1,5 +1,21 @@
 # Changelog
 
+## v0.4.0 — 2027-01-01
+
+- **Delay between operations** moved from the integration
+  configuration screen to a device number (milliseconds, default
+  500). A previously configured value is carried over.
+- New **Notification platform** select on the device: choose a
+  `notify.*` service (e.g. pushover) and every entry whose
+  outcome is failed sends it a message titled with the entity's
+  friendly name, with the History Detail as the message.
+  "None" (default) sends nothing.
+- **Z-Wave refresh attempts** is now a device number, 10–50
+  (default 25), instead of hard-coded.
+- New **Bypass Z-Wave refresh** toggle on the device: while on,
+  Z-Wave commands queue without a refresh entry, and refresh
+  entries already queued complete as bypassed.
+
 ## v0.3.7 — 2026-12-31
 
 - History can be filtered by entity: a dropdown above the History

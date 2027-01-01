@@ -27,8 +27,7 @@ STORAGE_VERSION = 1
 STORAGE_KEY = f"{DOMAIN}.queue"
 
 # Z-Wave refresh step (entry inserted before a Z-Wave action entry):
-# call zwave_js.refresh_value, then check the entity timestamp up to
-# this many times for a change.  The delay between checks is the
-# device's "Z-Wave refresh poll delay" number (default 200 ms).
+# call zwave_js.refresh_value, then check for the device to answer.
+# Checks (10-50, default 25), poll delay, and the bypass toggle are
+# device settings; see queue_core defaults.
 ZWAVE_PLATFORM = "zwave_js"
-REFRESH_ATTEMPTS = 25
